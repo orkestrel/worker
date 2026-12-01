@@ -66,7 +66,7 @@ await new GuideCommand({
 	const manifest = parseJSON(requireValue(files['package.json'], 'Missing inventory: package.json'))
 	if (!isRecord(manifest)) throw new Error('Invalid package manifest: package.json')
 
-	it('manifest lists at least one guide', () => {
+	it('lists at least one guide in the manifest', () => {
 		expect(report.input).toEqual([])
 		expect(rows.length).toBeGreaterThan(0)
 		expect(own.entry.spec).toBe(GUIDE_SPEC)
@@ -98,8 +98,9 @@ await new GuideCommand({
 		expect(names.every((name) => !barrel.includes(`./${name}.js`))).toBe(true)
 	})
 
-	for (const { entry, guide, source } of rows) {
-		describe(`${entry.concept}`, () => {
+	describe.for(rows.map((row) => [row.entry.concept, row] as const))(
+		'%s',
+		([, { entry, guide, source }]) => {
 			it('uses only listed fence languages', () => {
 				expect(report.fences.filter((finding) => finding.spec === entry.spec)).toEqual([])
 			})
@@ -129,32 +130,41 @@ await new GuideCommand({
 				expect(source.hidden().map(computeSymbolKey)).toEqual([])
 			})
 
-			for (const group of guide.methods()) {
+			const methodGroups = guide.methods().map((group) => {
 				const members = source.methods(group.interface).map((method) => method.name)
 				const documented = group.methods.map((method) => method.name)
 				const entity = group.interface.replace(/Interface$/, '')
-				describe(`${group.interface}`, () => {
-					it('documents at least one method', () => {
-						expect(group.methods.length).toBeGreaterThan(0)
-					})
-					it('documents every interface method', () => {
-						expect(findMissing(members, documented)).toEqual([])
-					})
-					it('documents no phantom method', () => {
-						expect(findMissing(documented, members)).toEqual([])
-					})
-					it(`${entity} exposes no undocumented method`, () => {
-						const extra =
-							entity === group.interface
-								? []
-								: findMissing(
-										source.methods(entity).map((method) => method.name),
-										documented,
-									)
-						expect(extra).toEqual([])
-					})
+				const examples =
+					entity === group.interface
+						? source.examples(group.interface).map((example) => example.name)
+						: source
+								.examples(group.interface)
+								.map((example) => example.name)
+								.concat(source.examples(entity).map((example) => example.name))
+				return [group.interface, { group, members, documented, entity, examples }] as const
+			})
+
+			describe.for(methodGroups)('%s', ([, { group, members, documented, entity }]) => {
+				it('documents at least one method', () => {
+					expect(group.methods.length).toBeGreaterThan(0)
 				})
-			}
+				it('documents every interface method', () => {
+					expect(findMissing(members, documented)).toEqual([])
+				})
+				it('documents no phantom method', () => {
+					expect(findMissing(documented, members)).toEqual([])
+				})
+				it('exposes no undocumented method on the entity class', () => {
+					const extra =
+						entity === group.interface
+							? []
+							: findMissing(
+									source.methods(entity).map((method) => method.name),
+									documented,
+								)
+					expect(extra).toEqual([])
+				})
+			})
 
 			// The equality gate: a `Summary` cell against its export's description paragraph, a
 			// titled fence against the `@example` of that title. `findDrift` owns the comparison
@@ -174,37 +184,30 @@ await new GuideCommand({
 				)
 			})
 
-			for (const group of guide.methods()) {
-				const entity = group.interface.replace(/Interface$/, '')
-				const documented = group.methods.map((method) => method.name)
-				const examples =
-					entity === group.interface
-						? source.examples(group.interface).map((example) => example.name)
-						: source
-								.examples(group.interface)
-								.map((example) => example.name)
-								.concat(source.examples(entity).map((example) => example.name))
-				describe(`${group.interface} examples`, () => {
-					it('documents an example for every method', () => {
-						const fences = guide
-							.fences()
-							.filter((fence) => fence.language === EXAMPLE_LANGUAGE)
-							.map((fence) => fence.code)
-						expect(findUnexampled(documented, fences, examples)).toEqual([])
-					})
+			describe.for(methodGroups)('%s examples', ([, { documented, examples }]) => {
+				it('documents an example for every method', () => {
+					const fences = guide
+						.fences()
+						.filter((fence) => fence.language === EXAMPLE_LANGUAGE)
+						.map((fence) => fence.code)
+					expect(findUnexampled(documented, fences, examples)).toEqual([])
 				})
-			}
+			})
 
 			it('imports only real exports in every ```ts fence', () => {
 				const fences = guide.fences().filter((fence) => fence.language === EXAMPLE_LANGUAGE)
-				for (const fence of fences) {
-					for (const { specifier, names } of extractFenceImports(fence.code)) {
+				const missing = fences
+					.flatMap((fence) => extractFenceImports(fence.code))
+					.flatMap(({ specifier, names }) => {
 						const imported = sources.source(specifier)
-						if (imported === undefined) continue
-						const surface = imported.surface().map((symbol) => symbol.name)
-						expect(findMissing(names, surface)).toEqual([])
-					}
-				}
+						return imported === undefined
+							? []
+							: findMissing(
+									names,
+									imported.surface().map((symbol) => symbol.name),
+								)
+					})
+				expect(missing).toEqual([])
 			})
 
 			it('resolves every relative link', () => {
@@ -222,15 +225,15 @@ await new GuideCommand({
 					.filter((path) => !source.exists(path))
 				expect(missing).toEqual([])
 			})
-		})
-	}
+		},
+	)
 
 	// Every preceding assertion proves a name resolves; none proves a value. The flagship fences in
 	// `guides/worker.md` each state a value in a trailing comment, so they are transcribed here
 	// and run against the real exports — a fence whose comment stops matching what the code
 	// returns reddens one of these. Change a fence, change its transcription.
 	describe('worker.md fences return the values they claim', () => {
-		it('the Threads fence drives one thread by hand and filters its replies', async () => {
+		it('drives one thread by hand and filters its replies in the Threads fence', async () => {
 			const thread = await createThread(buildFixtureURL('double.ts'))
 			const controller = new AbortController()
 			try {
@@ -243,7 +246,7 @@ await new GuideCommand({
 			}
 		})
 
-		it('the NodeWorker fence doubles 21 on a worker thread', async () => {
+		it('doubles 21 on a worker thread in the NodeWorker fence', async () => {
 			const worker = createNodeWorker({
 				script: buildFixtureURL('double.ts'),
 				input: isNumber,
@@ -258,7 +261,7 @@ await new GuideCommand({
 			}
 		})
 
-		it('the Persistence fence resumes the prior process outstanding entry', async () => {
+		it('resumes the prior process outstanding entry in the Persistence fence', async () => {
 			const { path, scratch } = tempDatabasePath()
 			try {
 				const store = createJSONQueueStore(path, stringShape())
@@ -272,7 +275,7 @@ await new GuideCommand({
 			}
 		})
 
-		it('the CPU-parallel patterns fence doubles 21 over a thread pool', async () => {
+		it('doubles 21 over a thread pool in the CPU-parallel patterns fence', async () => {
 			const worker = createNodeWorker({
 				script: buildFixtureURL('double.ts'),
 				input: isNumber,
@@ -291,7 +294,7 @@ await new GuideCommand({
 		// when the queue empties, `pause` suspending dequeuing while in-flight work runs to
 		// completion, `clear` rejecting a pending job, `stop` refusing new work, `start`
 		// restarting the loops, and `abort` leaving the worker terminal.
-		it('the lifecycle fence drains, suspends dequeuing, restarts after stop, and is terminal after abort', async () => {
+		it('drains, suspends dequeuing, restarts after stop, and turns terminal after abort in the lifecycle fence', async () => {
 			const gate = Promise.withResolvers<void>()
 			const idle = Promise.withResolvers<void>()
 			const started: string[] = []

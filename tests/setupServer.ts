@@ -2,14 +2,20 @@
 // `src:server` project. `node:fs` / `node:os` / `node:path` imports belong here,
 // never in `setup.ts`.
 
-import type { NodeWorkerOptions } from '@src/server'
+import type { QueueInterface } from '@orkestrel/queue'
+import type { MatrixCase, StateScenario } from '@orkestrel/test'
+import type { NodeThread, NodeWorkerOptions } from '@src/server'
 import type { RecorderInterface, TeardownInterface } from '@orkestrel/test'
 import type { ScratchInterface } from '@orkestrel/test/server'
+import assert from 'node:assert/strict'
 import { Worker as ThreadWorker } from 'node:worker_threads'
 import { join } from 'node:path'
-import { arrayOf, isNumber, isRecord } from '@orkestrel/contract'
-import { resolveRoot } from '@orkestrel/test'
+import { arrayOf, isNumber, isRecord, isString } from '@orkestrel/contract'
+import { resolveRoot, waitForCondition } from '@orkestrel/test'
 import { createScratch } from '@orkestrel/test/server'
+import { createWorker } from '@src/core'
+import { createThread, Job } from '@src/server'
+import { Thread } from '../src/server/Thread.js'
 
 /** Posts one valid raw run envelope to a real worker thread. */
 export function postRun(thread: ThreadWorker, id: string, job: string, input: unknown): void {
@@ -225,4 +231,652 @@ export function trackFixtureThread(
 /** Spawns and registers a worker fixture entry. */
 export function spawnFixtureThread(teardown: TeardownInterface, name: string): ThreadWorker {
 	return trackFixtureThread(teardown, new ThreadWorker(buildFixtureURL(name)))
+}
+
+/** Lists every lifecycle state of a `Worker` instance. */
+export const WORKER_LIFECYCLE_STATES = Object.freeze([
+	'running',
+	'paused',
+	'stopped',
+	'stopped-paused',
+	'aborted',
+	'destroyed',
+] as const)
+
+/** Lists every lifecycle event of a `Worker` instance. */
+export const WORKER_LIFECYCLE_EVENTS = Object.freeze([
+	'enqueue',
+	'pause',
+	'resume',
+	'stop',
+	'start',
+	'clear',
+	'abort',
+	'destroy',
+] as const)
+
+/** Lists every lifecycle state of a `Thread` instance. */
+export const THREAD_LIFECYCLE_STATES = Object.freeze(['spawning', 'alive', 'dead'] as const)
+
+/** Lists every lifecycle event of a `Thread` instance. */
+export const THREAD_LIFECYCLE_EVENTS = Object.freeze([
+	'online',
+	'error',
+	'messageerror',
+	'exit',
+	'evict',
+] as const)
+
+/** Lists every thread-liveness condition in `job.md`. */
+export const JOB_THREAD_STATES = Object.freeze(['alive', 'dead'] as const)
+
+/** Lists every signal condition in `job.md`. */
+export const JOB_SIGNAL_STATES = Object.freeze(['active', 'aborted'] as const)
+
+/** Lists every inbound event category in `job.md`. */
+export const JOB_INBOUND_EVENTS = Object.freeze([
+	'absent',
+	'ok-valid',
+	'ok-invalid',
+	'error-reply',
+	'malformed',
+	'messageerror',
+	'thread-error',
+	'thread-exit',
+] as const)
+
+/** Maps rationale prose concepts to condition columns for `worker.md`. */
+export const WORKER_SPOKEN_PATTERNS: ReadonlyArray<readonly [RegExp, readonly string[]]> =
+	Object.freeze([
+		[/\bpaused\b/i, ['from', 'event']],
+		[/\bstopped\b/i, ['from', 'event']],
+		[/\baborted\b/i, ['from', 'event']],
+		[/\bdestroyed\b/i, ['from', 'event']],
+	])
+
+/** Maps rationale prose concepts to condition columns for `thread.md`. */
+export const THREAD_SPOKEN_PATTERNS: ReadonlyArray<readonly [RegExp, readonly string[]]> =
+	Object.freeze([
+		[/\bspawn(?:ing)?\b/i, ['from']],
+		[/\bdead\b/i, ['from']],
+		[/\beviction\b/i, ['event']],
+	])
+
+/** Maps rationale prose concepts to condition columns for `job.md`. */
+export const JOB_SPOKEN_PATTERNS: ReadonlyArray<readonly [RegExp, readonly string[]]> =
+	Object.freeze([
+		[/\bdead\b/i, ['threadState']],
+		[/\baborted\b/i, ['signalState']],
+		[/\bmalformed\b/i, ['inbound']],
+	])
+
+/** Names one lifecycle state of a `Worker`. */
+export type WorkerLifecycleState = (typeof WORKER_LIFECYCLE_STATES)[number]
+
+/** Names one lifecycle event of a `Worker`. */
+export type WorkerLifecycleEvent = (typeof WORKER_LIFECYCLE_EVENTS)[number]
+
+/** Names one lifecycle state of a `Thread`. */
+export type ThreadLifecycleState = (typeof THREAD_LIFECYCLE_STATES)[number]
+
+/** Names one lifecycle event of a `Thread`. */
+export type ThreadLifecycleEvent = (typeof THREAD_LIFECYCLE_EVENTS)[number]
+
+/** Holds test context for sequential `Worker` lifecycle scenarios. */
+export interface WorkerLifecycleContext {
+	readonly worker: QueueInterface<number, number>
+	readonly recordOutcome: (outcome: string) => void
+	readonly readOutcome: () => string
+}
+
+/** Holds test context for sequential `Thread` lifecycle scenarios. */
+export interface ThreadLifecycleContext {
+	readonly current: () => NodeThread | undefined
+	readonly assign: (thread: NodeThread) => void
+	readonly recordReadiness: (state: string) => void
+	readonly readReadiness: () => string
+	readonly cleanup: () => Promise<void>
+}
+
+/** Creates an isolated context holding a live `Worker` for one lifecycle scenario. */
+export function createWorkerScenarioContext(): WorkerLifecycleContext {
+	const holder: { outcome: string } = { outcome: 'none' }
+	return {
+		worker: createWorker<number, number, number>({
+			pool: { create: () => 1 },
+			handler: (input) => input * 2,
+		}),
+		recordOutcome: (outcome) => {
+			holder.outcome = outcome
+		},
+		readOutcome: () => holder.outcome,
+	}
+}
+
+/** Creates an isolated context holding a live `NodeThread` for one lifecycle scenario. */
+export function createThreadScenarioContext(): ThreadLifecycleContext {
+	const holder: { thread: NodeThread | undefined; readiness: string } = {
+		thread: undefined,
+		readiness: 'pending',
+	}
+	return {
+		current: () => holder.thread,
+		assign: (thread) => {
+			holder.thread = thread
+		},
+		recordReadiness: (state) => {
+			holder.readiness = state
+		},
+		readReadiness: () => holder.readiness,
+		cleanup: async () => {
+			if (holder.thread !== undefined) await holder.thread.worker.terminate()
+		},
+	}
+}
+
+/** Lists sequential `StateScenario` transitions proving the `Worker` lifecycle. */
+export const WORKER_SCENARIOS: ReadonlyArray<
+	StateScenario<WorkerLifecycleState, WorkerLifecycleEvent, WorkerLifecycleContext>
+> = Object.freeze([
+	{
+		transition: {
+			name: 'enqueue on running worker',
+			from: 'running',
+			event: 'enqueue',
+			to: 'running',
+		},
+		arrange: () => {},
+		act: async (context) => {
+			const value = await context.worker.enqueue(21)
+			context.recordOutcome(value === 42 ? 'accepted' : 'unexpected')
+		},
+		assert: async (context) => {
+			assert.equal(context.readOutcome(), 'accepted')
+			assert.equal(context.worker.paused, false)
+			assert.equal(context.worker.stopped, false)
+			await context.worker.destroy()
+		},
+	},
+	{
+		transition: { name: 'pause running worker', from: 'running', event: 'pause', to: 'paused' },
+		arrange: () => {},
+		act: (context) => {
+			context.worker.pause()
+			context.recordOutcome('suspended')
+		},
+		assert: async (context) => {
+			assert.equal(context.readOutcome(), 'suspended')
+			assert.equal(context.worker.paused, true)
+			assert.equal(context.worker.stopped, false)
+			await context.worker.destroy()
+		},
+	},
+	{
+		transition: { name: 'resume paused worker', from: 'paused', event: 'resume', to: 'running' },
+		arrange: (context) => {
+			context.worker.pause()
+		},
+		act: (context) => {
+			context.worker.resume()
+			context.recordOutcome('resumed')
+		},
+		assert: async (context) => {
+			assert.equal(context.readOutcome(), 'resumed')
+			assert.equal(context.worker.paused, false)
+			assert.equal(context.worker.stopped, false)
+			await context.worker.destroy()
+		},
+	},
+	{
+		transition: { name: 'clear paused worker', from: 'paused', event: 'clear', to: 'paused' },
+		arrange: (context) => {
+			context.worker.pause()
+		},
+		act: async (context) => {
+			const pending = context.worker.enqueue(5).then(
+				() => 'unexpected',
+				() => 'cleared',
+			)
+			await context.worker.clear()
+			context.recordOutcome(await pending)
+		},
+		assert: async (context) => {
+			assert.equal(context.readOutcome(), 'cleared')
+			assert.equal(context.worker.paused, true)
+			assert.equal(context.worker.count, 0)
+			await context.worker.destroy()
+		},
+	},
+	{
+		transition: { name: 'stop running worker', from: 'running', event: 'stop', to: 'stopped' },
+		arrange: () => {},
+		act: async (context) => {
+			await context.worker.stop()
+			context.recordOutcome('halted')
+		},
+		assert: async (context) => {
+			assert.equal(context.readOutcome(), 'halted')
+			assert.equal(context.worker.stopped, true)
+			assert.equal(context.worker.paused, false)
+			await context.worker.destroy()
+		},
+	},
+	{
+		transition: { name: 'start stopped worker', from: 'stopped', event: 'start', to: 'running' },
+		arrange: async (context) => {
+			await context.worker.stop()
+		},
+		act: (context) => {
+			context.worker.start()
+			context.recordOutcome('restarted')
+		},
+		assert: async (context) => {
+			assert.equal(context.readOutcome(), 'restarted')
+			assert.equal(context.worker.stopped, false)
+			assert.equal(context.worker.paused, false)
+			await context.worker.destroy()
+		},
+	},
+	{
+		transition: {
+			name: 'stop paused worker into stopped-paused',
+			from: 'paused',
+			event: 'stop',
+			to: 'stopped-paused',
+		},
+		arrange: (context) => {
+			context.worker.pause()
+		},
+		act: async (context) => {
+			await context.worker.stop()
+			context.recordOutcome('halted')
+		},
+		assert: async (context) => {
+			assert.equal(context.readOutcome(), 'halted')
+			assert.equal(context.worker.stopped, true)
+			assert.equal(context.worker.paused, true)
+			await context.worker.destroy()
+		},
+	},
+	{
+		transition: {
+			name: 'start stopped-paused worker back to paused',
+			from: 'stopped-paused',
+			event: 'start',
+			to: 'paused',
+		},
+		arrange: async (context) => {
+			context.worker.pause()
+			await context.worker.stop()
+		},
+		act: (context) => {
+			context.worker.start()
+			context.recordOutcome('restarted')
+		},
+		assert: async (context) => {
+			assert.equal(context.readOutcome(), 'restarted')
+			assert.equal(context.worker.stopped, false)
+			assert.equal(context.worker.paused, true)
+			await context.worker.destroy()
+		},
+	},
+	{
+		transition: { name: 'abort running worker', from: 'running', event: 'abort', to: 'aborted' },
+		arrange: () => {},
+		act: async (context) => {
+			await context.worker.abort(new Error('abort-op'))
+			context.recordOutcome('aborted')
+		},
+		assert: async (context) => {
+			assert.equal(context.readOutcome(), 'aborted')
+			assert.equal(context.worker.stopped, true)
+			context.worker.start()
+			assert.equal(context.worker.stopped, true)
+			await context.worker.destroy()
+		},
+	},
+	{
+		transition: {
+			name: 'destroy aborted worker',
+			from: 'aborted',
+			event: 'destroy',
+			to: 'destroyed',
+		},
+		arrange: async (context) => {
+			await context.worker.abort()
+		},
+		act: async (context) => {
+			await context.worker.destroy()
+			context.recordOutcome('disposed')
+		},
+		assert: async (context) => {
+			assert.equal(context.readOutcome(), 'disposed')
+			await assert.rejects(context.worker.enqueue(1))
+		},
+	},
+])
+
+/** Lists sequential `StateScenario` transitions proving the `Thread` lifecycle. */
+export const THREAD_SCENARIOS: ReadonlyArray<
+	StateScenario<ThreadLifecycleState, ThreadLifecycleEvent, ThreadLifecycleContext>
+> = Object.freeze([
+	{
+		transition: { name: 'online during spawn', from: 'spawning', event: 'online', to: 'alive' },
+		arrange: () => {},
+		act: async (context) => {
+			const thread = await createThread(buildFixtureURL('double.ts'))
+			context.assign(thread)
+			context.recordReadiness('resolved')
+		},
+		assert: async (context) => {
+			assert.equal(context.readReadiness(), 'resolved')
+			assert.equal(context.current()?.alive, true)
+			assert.equal(context.current()?.death, undefined)
+			await context.cleanup()
+		},
+	},
+	{
+		transition: { name: 'exit during spawn', from: 'spawning', event: 'exit', to: 'dead' },
+		arrange: () => {},
+		act: async (context) => {
+			const thread = new Thread(buildFixtureURL('double.ts'), undefined)
+			context.assign(thread)
+			const termination = thread.worker.terminate()
+			await assert.rejects(thread.promise)
+			await termination
+			context.recordReadiness('rejected')
+		},
+		assert: (context) => {
+			assert.equal(context.readReadiness(), 'rejected')
+			assert.equal(context.current()?.alive, false)
+			assert.notEqual(context.current()?.death, undefined)
+		},
+	},
+	{
+		transition: { name: 'exit on alive thread', from: 'alive', event: 'exit', to: 'dead' },
+		arrange: async (context) => {
+			context.assign(await createThread(buildFixtureURL('double.ts')))
+		},
+		act: async (context) => {
+			await context.current()?.worker.terminate()
+			context.recordReadiness('resolved')
+		},
+		assert: (context) => {
+			assert.equal(context.readReadiness(), 'resolved')
+			assert.equal(context.current()?.alive, false)
+			assert.notEqual(context.current()?.death, undefined)
+		},
+	},
+	{
+		transition: { name: 'error on alive thread', from: 'alive', event: 'error', to: 'dead' },
+		arrange: async (context) => {
+			context.assign(await createThread(buildFixtureURL('double.ts')))
+		},
+		act: (context) => {
+			context.current()?.worker.emit('error', new Error('thread-boom'))
+			context.recordReadiness('resolved')
+		},
+		assert: async (context) => {
+			assert.equal(context.readReadiness(), 'resolved')
+			assert.equal(context.current()?.alive, false)
+			assert.equal(context.current()?.death?.message, 'thread-boom')
+			await context.cleanup()
+		},
+	},
+	{
+		transition: {
+			name: 'messageerror on alive thread',
+			from: 'alive',
+			event: 'messageerror',
+			to: 'dead',
+		},
+		arrange: async (context) => {
+			context.assign(await createThread(buildFixtureURL('double.ts')))
+		},
+		act: (context) => {
+			context.current()?.worker.emit('messageerror', new Error('wire-boom'))
+			context.recordReadiness('resolved')
+		},
+		assert: async (context) => {
+			assert.equal(context.readReadiness(), 'resolved')
+			assert.equal(context.current()?.alive, false)
+			assert.equal(context.current()?.death?.message, 'wire-boom')
+			await context.cleanup()
+		},
+	},
+])
+
+/** Runs one real `Job` dispatch against a `NodeThread` and records settlement and eviction. */
+export async function observeJobDispatch(
+	label: string,
+	subject: Readonly<Record<string, string>>,
+	drive: () => Promise<{
+		readonly settlement: 'fulfilled' | 'rejected'
+		readonly evicted: boolean
+	}>,
+): Promise<MatrixCase> {
+	const result = await drive()
+	return {
+		label,
+		subject,
+		observed: {
+			settlement: result.settlement,
+			threadEvicted: result.evicted ? 'yes' : 'no',
+		},
+	}
+}
+
+/** Builds the complete set of real `MatrixCase` observations proving `job.md`. */
+export async function buildJobMatrixCases(): Promise<readonly MatrixCase[]> {
+	return [
+		await observeJobDispatch(
+			'dead thread rejects without evicting',
+			{ threadState: 'dead', signalState: 'active', inbound: 'absent' },
+			async () => {
+				const thread = await createThread(buildFixtureURL('double.ts'))
+				await thread.worker.terminate()
+				const controller = new AbortController()
+				const [settled] = await Promise.allSettled([
+					new Job(thread, 1, { id: 'j-dead', signal: controller.signal }, isNumber).promise,
+				])
+				return {
+					settlement: settled?.status === 'fulfilled' ? 'fulfilled' : 'rejected',
+					evicted: false,
+				}
+			},
+		),
+		await observeJobDispatch(
+			'aborted signal evicts and terminates live thread',
+			{ threadState: 'alive', signalState: 'aborted', inbound: 'absent' },
+			async () => {
+				const thread = await createThread(buildFixtureURL('slow.ts'))
+				const aliveAtExit = { value: true }
+				thread.worker.prependOnceListener('exit', () => {
+					aliveAtExit.value = thread.alive
+				})
+				try {
+					const controller = new AbortController()
+					const pending = new Job(
+						thread,
+						5_000,
+						{ id: 'j-abort', signal: controller.signal },
+						isNumber,
+					).promise
+					controller.abort(new Error('cancel'))
+					const [settled] = await Promise.allSettled([pending])
+					return {
+						settlement: settled?.status === 'fulfilled' ? 'fulfilled' : 'rejected',
+						evicted: !aliveAtExit.value && thread.worker.threadId === -1,
+					}
+				} finally {
+					await thread.worker.terminate()
+				}
+			},
+		),
+		await observeJobDispatch(
+			'valid ok reply fulfills and keeps thread alive',
+			{ threadState: 'alive', signalState: 'active', inbound: 'ok-valid' },
+			async () => {
+				const thread = await createThread(buildFixtureURL('double.ts'))
+				try {
+					const controller = new AbortController()
+					const [settled] = await Promise.allSettled([
+						new Job(thread, 21, { id: 'j-ok', signal: controller.signal }, isNumber).promise,
+					])
+					return {
+						settlement: settled?.status === 'fulfilled' ? 'fulfilled' : 'rejected',
+						evicted: !thread.alive,
+					}
+				} finally {
+					await thread.worker.terminate()
+				}
+			},
+		),
+		await observeJobDispatch(
+			'invalid result guard rejects and keeps thread alive',
+			{ threadState: 'alive', signalState: 'active', inbound: 'ok-invalid' },
+			async () => {
+				const thread = await createThread(buildFixtureURL('double.ts'))
+				try {
+					const controller = new AbortController()
+					const [settled] = await Promise.allSettled([
+						new Job(thread, 21, { id: 'j-bad-res', signal: controller.signal }, isString).promise,
+					])
+					return {
+						settlement: settled?.status === 'fulfilled' ? 'fulfilled' : 'rejected',
+						evicted: !thread.alive,
+					}
+				} finally {
+					await thread.worker.terminate()
+				}
+			},
+		),
+		await observeJobDispatch(
+			'worker error reply rejects and keeps thread alive',
+			{ threadState: 'alive', signalState: 'active', inbound: 'error-reply' },
+			async () => {
+				const thread = await createThread(buildFixtureURL('fail.ts'))
+				try {
+					const controller = new AbortController()
+					const [settled] = await Promise.allSettled([
+						new Job(thread, 1, { id: 'j-err-reply', signal: controller.signal }, isNumber).promise,
+					])
+					return {
+						settlement: settled?.status === 'fulfilled' ? 'fulfilled' : 'rejected',
+						evicted: !thread.alive,
+					}
+				} finally {
+					await thread.worker.terminate()
+				}
+			},
+		),
+		await observeJobDispatch(
+			'malformed reply evicts and terminates thread',
+			{ threadState: 'alive', signalState: 'active', inbound: 'malformed' },
+			async () => {
+				const thread = await createThread(buildFixtureURL('malformed.ts'))
+				const aliveAtExit = { value: true }
+				thread.worker.prependOnceListener('exit', () => {
+					aliveAtExit.value = thread.alive
+				})
+				try {
+					const controller = new AbortController()
+					const [settled] = await Promise.allSettled([
+						new Job(thread, -1, { id: 'j-malformed', signal: controller.signal }, isNumber).promise,
+					])
+					return {
+						settlement: settled?.status === 'fulfilled' ? 'fulfilled' : 'rejected',
+						evicted: !aliveAtExit.value && thread.worker.threadId === -1,
+					}
+				} finally {
+					await thread.worker.terminate()
+				}
+			},
+		),
+		await observeJobDispatch(
+			'messageerror evicts and terminates thread',
+			{ threadState: 'alive', signalState: 'active', inbound: 'messageerror' },
+			async () => {
+				const thread = await createThread(buildFixtureURL('slow.ts'))
+				const aliveAtExit = { value: true }
+				thread.worker.prependOnceListener('exit', () => {
+					aliveAtExit.value = thread.alive
+				})
+				try {
+					const controller = new AbortController()
+					const pending = new Job(
+						thread,
+						5_000,
+						{ id: 'j-msgerr', signal: controller.signal },
+						isNumber,
+					).promise
+					await waitForCondition(
+						'job attached messageerror listener',
+						() => thread.worker.listenerCount('messageerror') >= 2,
+						{ budget: 1000, interval: 5 },
+					)
+					thread.worker.emit('messageerror', new Error('deserialize-fail'))
+					const [settled] = await Promise.allSettled([pending])
+					return {
+						settlement: settled?.status === 'fulfilled' ? 'fulfilled' : 'rejected',
+						evicted: !aliveAtExit.value && thread.worker.threadId === -1,
+					}
+				} finally {
+					await thread.worker.terminate()
+				}
+			},
+		),
+		await observeJobDispatch(
+			'thread error rejects without terminating thread',
+			{ threadState: 'alive', signalState: 'active', inbound: 'thread-error' },
+			async () => {
+				const thread = await createThread(buildFixtureURL('slow.ts'))
+				try {
+					const controller = new AbortController()
+					const pending = new Job(
+						thread,
+						5_000,
+						{ id: 'j-therr', signal: controller.signal },
+						isNumber,
+					).promise
+					await waitForCondition(
+						'job attached error listener',
+						() => thread.worker.listenerCount('error') >= 2,
+						{ budget: 1000, interval: 5 },
+					)
+					thread.worker.emit('error', new Error('thread-crash'))
+					const [settled] = await Promise.allSettled([pending])
+					return {
+						settlement: settled?.status === 'fulfilled' ? 'fulfilled' : 'rejected',
+						evicted: thread.worker.threadId < 0,
+					}
+				} finally {
+					await thread.worker.terminate()
+				}
+			},
+		),
+		await observeJobDispatch(
+			'thread exit rejects without main-side eviction',
+			{ threadState: 'alive', signalState: 'active', inbound: 'thread-exit' },
+			async () => {
+				const thread = await createThread(buildFixtureURL('crash.ts'))
+				const aliveAtExit = { value: false }
+				thread.worker.prependOnceListener('exit', () => {
+					aliveAtExit.value = thread.alive
+				})
+				try {
+					const controller = new AbortController()
+					const [settled] = await Promise.allSettled([
+						new Job(thread, -1, { id: 'j-exit', signal: controller.signal }, isNumber).promise,
+					])
+					return {
+						settlement: settled?.status === 'fulfilled' ? 'fulfilled' : 'rejected',
+						evicted: !aliveAtExit.value,
+					}
+				} finally {
+					await thread.worker.terminate()
+				}
+			},
+		),
+	]
 }

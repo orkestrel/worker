@@ -5,13 +5,38 @@ import { fileURLToPath } from 'node:url'
 import { Worker as ThreadWorker } from 'node:worker_threads'
 import { createMemoryQueueStore } from '@orkestrel/queue'
 import { isNumber, numberShape } from '@orkestrel/contract'
-import { createRecorder } from '@orkestrel/test'
+import { createRecorder, createTeardown } from '@orkestrel/test'
 import {
 	buildFixtureURL,
+	buildJobMatrixCases,
+	createThreadScenarioContext,
+	createThrowingSuccess,
+	createWorkerScenarioContext,
+	isEven,
+	isThrowingInput,
+	isThrowingResult,
+	isWorkerNumberArray,
+	isWorkerPayload,
+	JOB_INBOUND_EVENTS,
+	JOB_SIGNAL_STATES,
+	JOB_SPOKEN_PATTERNS,
+	JOB_THREAD_STATES,
 	NodeWorkerOptionsProbe,
+	observeJobDispatch,
 	postRun,
+	spawnFixtureThread,
 	tempDatabasePath,
+	THREAD_LIFECYCLE_EVENTS,
+	THREAD_LIFECYCLE_STATES,
+	THREAD_SCENARIOS,
+	THREAD_SPOKEN_PATTERNS,
 	ThreadReply,
+	trackFixtureThread,
+	trackNodeWorker,
+	WORKER_LIFECYCLE_EVENTS,
+	WORKER_LIFECYCLE_STATES,
+	WORKER_SCENARIOS,
+	WORKER_SPOKEN_PATTERNS,
 } from './setupServer.js'
 
 // tests/setupServer.ts — the node-only setup layer loaded after `setup.ts` for `src:server`
@@ -125,7 +150,7 @@ describe('NodeWorkerOptionsProbe', () => {
 		])
 	})
 
-	it('replace swaps the values every subsequent getter read returns', () => {
+	it('swaps the values every subsequent getter read returns on replace', () => {
 		const reads = createRecorder<readonly [property: keyof NodeWorkerOptions<number, number>]>()
 		const errors = createRecorder<readonly [unknown]>()
 		const probe = new NodeWorkerOptionsProbe<number, number>(
@@ -159,5 +184,107 @@ describe('NodeWorkerOptionsProbe', () => {
 
 		expect(probe.script).toBe(laterScript)
 		expect(probe.concurrency).toBe(2)
+	})
+})
+
+describe('createThrowingSuccess', () => {
+	it('resolves the id and result before throwing listener-boom', () => {
+		const recorded = createRecorder<readonly [readonly [string, number]]>()
+		const handler = createThrowingSuccess((pair) => recorded.handler(pair))
+		expect(() => handler('job-1', 42)).toThrow('listener-boom')
+		expect(recorded.calls).toEqual([[['job-1', 42]]])
+	})
+})
+
+describe('server guard fixtures', () => {
+	it('narrows even numbers, worker payloads, and throws on trigger values', () => {
+		expect(isEven(2)).toBe(true)
+		expect(isEven(3)).toBe(false)
+		expect(isEven('2')).toBe(false)
+
+		expect(isThrowingInput(2)).toBe(true)
+		expect(() => isThrowingInput(1)).toThrow('input-guard-boom')
+
+		expect(isThrowingResult(1)).toBe(true)
+		expect(() => isThrowingResult(2)).toThrow('result-guard-boom')
+
+		expect(isWorkerPayload({ token: 'abc' })).toBe(true)
+		expect(isWorkerPayload({ token: 123 })).toBe(false)
+		expect(isWorkerPayload(null)).toBe(false)
+
+		expect(isWorkerNumberArray([1, 2, 3])).toBe(true)
+		expect(isWorkerNumberArray([1, '2'])).toBe(false)
+	})
+})
+
+describe('server teardown trackers', () => {
+	it('registers NodeWorker disposal and real thread termination with teardown', async () => {
+		const teardown = createTeardown()
+		const disposed = createRecorder<[]>()
+		trackNodeWorker(teardown, {
+			destroy: async () => {
+				disposed.handler()
+			},
+		})
+		const manualThread = new ThreadWorker(buildFixtureURL('double.ts'))
+		expect(trackFixtureThread(teardown, manualThread)).toBe(manualThread)
+		const spawned = spawnFixtureThread(teardown, 'double.ts')
+		expect(spawned).toBeInstanceOf(ThreadWorker)
+		await teardown.destroy()
+		expect(disposed.count).toBe(1)
+		expect(manualThread.threadId).toBe(-1)
+		expect(spawned.threadId).toBe(-1)
+	})
+})
+
+describe('matrix scenario and case helpers', () => {
+	it('creates isolated worker and thread scenario contexts', async () => {
+		const workerContext = createWorkerScenarioContext()
+		expect(workerContext.readOutcome()).toBe('none')
+		workerContext.recordOutcome('accepted')
+		expect(workerContext.readOutcome()).toBe('accepted')
+		await workerContext.worker.destroy()
+
+		const threadContext = createThreadScenarioContext()
+		expect(threadContext.current()).toBeUndefined()
+		expect(threadContext.readReadiness()).toBe('pending')
+		threadContext.recordReadiness('resolved')
+		expect(threadContext.readReadiness()).toBe('resolved')
+		await threadContext.cleanup()
+	})
+
+	it('observes individual Job dispatches and builds the complete Job case table', async () => {
+		const single = await observeJobDispatch(
+			'probe',
+			{ threadState: 'alive', signalState: 'active', inbound: 'ok-valid' },
+			async () => ({ settlement: 'fulfilled', evicted: false }),
+		)
+		expect(single.observed).toEqual({ settlement: 'fulfilled', threadEvicted: 'no' })
+
+		const cases = await buildJobMatrixCases()
+		expect(cases.length).toBeGreaterThanOrEqual(9)
+		expect(new Set(cases.map((entry) => entry.observed.settlement))).toEqual(
+			new Set(['fulfilled', 'rejected']),
+		)
+		expect(new Set(cases.map((entry) => entry.observed.threadEvicted))).toEqual(
+			new Set(['yes', 'no']),
+		)
+	})
+
+	it('exposes frozen matrix domain catalogs, spoken pattern lists, and scenarios', () => {
+		expect(Object.isFrozen(WORKER_LIFECYCLE_STATES)).toBe(true)
+		expect(Object.isFrozen(WORKER_LIFECYCLE_EVENTS)).toBe(true)
+		expect(Object.isFrozen(THREAD_LIFECYCLE_STATES)).toBe(true)
+		expect(Object.isFrozen(THREAD_LIFECYCLE_EVENTS)).toBe(true)
+		expect(Object.isFrozen(JOB_THREAD_STATES)).toBe(true)
+		expect(Object.isFrozen(JOB_SIGNAL_STATES)).toBe(true)
+		expect(Object.isFrozen(JOB_INBOUND_EVENTS)).toBe(true)
+		expect(Object.isFrozen(WORKER_SPOKEN_PATTERNS)).toBe(true)
+		expect(Object.isFrozen(THREAD_SPOKEN_PATTERNS)).toBe(true)
+		expect(Object.isFrozen(JOB_SPOKEN_PATTERNS)).toBe(true)
+		expect(Object.isFrozen(WORKER_SCENARIOS)).toBe(true)
+		expect(Object.isFrozen(THREAD_SCENARIOS)).toBe(true)
+		expect(WORKER_SCENARIOS.length).toBeGreaterThan(0)
+		expect(THREAD_SCENARIOS.length).toBeGreaterThan(0)
 	})
 })
