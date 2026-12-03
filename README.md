@@ -65,10 +65,11 @@ await worker.destroy()
 
 ## Guide
 
-For the full surface — the `Worker` facade, `createWebWorker` / `serveWebWorker` /
-`registerServiceWorker` (`@orkestrel/worker/browser`), `createNodeWorker` / `serveWorker`
-(`@orkestrel/worker/server`), the durable `createJSONQueueStore`, the observable `emitter`, and
-usage patterns — see [`guides/worker.md`](guides/worker.md).
+For the full surface — the `Worker` facade, `createWebWorker` (`WebWorkerScript` factories and
+cooperative abort `grace`), `serveWebWorker`, `registerServiceWorker` / `serveServiceWorker`
+(`@orkestrel/worker/browser`), `createNodeWorker` / `serveWorker` (`@orkestrel/worker/server`), the
+durable `createJSONQueueStore`, the observable `emitter`, and usage patterns — see
+[`guides/worker.md`](guides/worker.md).
 
 ## Package
 
