@@ -6,18 +6,19 @@ A dual-axis index into this repository's guides — by concept, and by directory
 
 Each concept this repository documents, with its spec, source, and tests:
 
-| Concept | Spec                     | Source                                                   | Tests                                                                            |
-| ------- | ------------------------ | -------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| Worker  | [`worker.md`](worker.md) | [`src/core`](../src/core), [`src/server`](../src/server) | [`tests/src/core`](../tests/src/core), [`tests/src/server`](../tests/src/server) |
+| Concept | Spec                     | Source                                                                                    | Tests                                                                                                                         |
+| ------- | ------------------------ | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Worker  | [`worker.md`](worker.md) | [`src/core`](../src/core), [`src/browser`](../src/browser), [`src/server`](../src/server) | [`tests/src/core`](../tests/src/core), [`tests/src/browser`](../tests/src/browser), [`tests/src/server`](../tests/src/server) |
 
 ## By directory
 
 Each source directory and the guide that documents it:
 
-| Directory    | Guide                    |
-| ------------ | ------------------------ |
-| `src/core`   | [`worker.md`](worker.md) |
-| `src/server` | [`worker.md`](worker.md) |
+| Directory     | Guide                    |
+| ------------- | ------------------------ |
+| `src/core`    | [`worker.md`](worker.md) |
+| `src/browser` | [`worker.md`](worker.md) |
+| `src/server`  | [`worker.md`](worker.md) |
 
 ## Dependency reference
 

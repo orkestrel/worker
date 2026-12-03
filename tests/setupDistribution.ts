@@ -1,7 +1,10 @@
+import type { PlaywrightProviderOptions } from '@vitest/browser-playwright'
+import type { Browser } from 'playwright'
 import type { SpawnSyncReturns } from 'node:child_process'
 import type { TestContext } from 'vitest'
 import { arrayOf, isArray, isRecord, isString } from '@orkestrel/contract'
 import { spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import {
 	existsSync,
 	mkdirSync,
@@ -12,12 +15,16 @@ import {
 	statSync,
 	writeFileSync,
 } from 'node:fs'
+import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative as relativePath, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { parseSync } from 'vite'
+import { chromium } from 'playwright'
+import { build } from 'vite'
+import { resolveBrowser, resolvePinnedBrowser } from '../configs/browsers.js'
 
 /** Defines the lifecycle and installed consumer read by a distribution proof. */
 export interface DistributionSuiteInterface {
@@ -992,6 +999,184 @@ export function driveDistributionRuntime(
 	if (!arrayOf(isString)(published))
 		throw new Error(`The driver printed no name list for ${specifier}`)
 	return published
+}
+/** Defines the page that loads a bundled browser consumer. */
+export const DISTRIBUTION_BROWSER_PAGE = `<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="UTF-8" />
+		<title>Distribution</title>
+	</head>
+	<body>
+		<script type="module" src="./main.js"></script>
+	</body>
+</html>
+`
+
+/**
+ * Infers the response media type from a bundle filename.
+ *
+ * @param path - The requested bundle path.
+ * @returns The media type, defaulting to application/octet-stream.
+ */
+export function inferDistributionContentType(path: string): string {
+	if (path.endsWith('.html')) return 'text/html'
+	if (path.endsWith('.js')) return 'text/javascript'
+	if (path.endsWith('.css')) return 'text/css'
+	if (path.endsWith('.json') || path.endsWith('.map')) return 'application/json'
+	return 'application/octet-stream'
+}
+
+// `resolveBrowser` answers with provider options and never reports absence: its
+// last resort is a channel nothing verified. So the launch is attempted and its
+// rejection classified, rather than probed for and ruled on.
+/**
+ * Renders the browser endpoint selected by provider options.
+ *
+ * @param options - The browser provider options.
+ * @returns The endpoint, executable, channel, or bundled-browser description.
+ */
+export function renderDistributionBrowser(options: PlaywrightProviderOptions): string {
+	const endpoint = options.connectOptions?.wsEndpoint
+	if (endpoint !== undefined) return `the browser server at ${endpoint}`
+	const executable = options.launchOptions?.executablePath
+	if (executable !== undefined) return `the executable at ${executable}`
+	const channel = options.launchOptions?.channel
+	if (channel !== undefined) return `the ${channel} channel`
+	return 'the Chromium Playwright installed for itself'
+}
+
+/**
+ * Launches or connects to the selected Chromium browser.
+ *
+ * @param options - The browser provider options.
+ * @returns The real browser. Rejects when the selected browser is unavailable.
+ */
+export async function launchDistributionBrowser(
+	options: PlaywrightProviderOptions,
+): Promise<Browser> {
+	const endpoint = options.connectOptions?.wsEndpoint
+	if (endpoint !== undefined) return chromium.connect(endpoint)
+	return chromium.launch({ ...options.launchOptions, headless: true })
+}
+
+// A consumer of one installed browser entry, bundled by the Vite toolchain this
+// workspace already declares. Nothing is stubbed: the bundle resolves the installed
+// package and its whole transitive graph as an application consuming it would.
+/**
+ * Bundles a browser consumer against an installed public entry.
+ *
+ * @param stage - The installed consumer.
+ * @param entry - The browser publication.
+ * @returns The bundle directory. Rejects when Vite cannot build the consumer.
+ */
+export async function bundleDistributionEntry(
+	stage: DistributionStage,
+	entry: DistributionEntry,
+): Promise<string> {
+	const page = join(stage.consumer, 'pages', entry.subpath.replaceAll(/[^\w]+/gu, '-'))
+	const specifier = JSON.stringify(entry.specifier)
+	writeDistributionFile(join(page, 'index.html'), DISTRIBUTION_BROWSER_PAGE)
+	writeDistributionFile(
+		join(page, 'main.js'),
+		`import * as entry from ${specifier}\nglobalThis.subject = Object.keys(entry).sort()\n`,
+	)
+	await build({
+		base: './',
+		build: { emptyOutDir: true, outDir: 'bundle' },
+		configFile: false,
+		logLevel: 'error',
+		root: page,
+	})
+	return join(page, 'bundle')
+}
+
+// The key set the bundled module publishes in a real browser, read off the page
+// after it has loaded over a loopback server. A module that never evaluated
+// publishes nothing, and a page error is raised rather than compared away.
+/**
+ * Reads the names a real browser publishes from a served bundle.
+ *
+ * @param browser - The browser to drive.
+ * @param bundle - The built consumer directory.
+ * @returns The exported names. Rejects on a page error or an invalid name list.
+ */
+export async function readDistributionBrowserExports(
+	browser: Browser,
+	bundle: string,
+): Promise<readonly string[]> {
+	const server = createServer((request, response) => {
+		const asked = request.url === undefined || request.url === '/' ? '/index.html' : request.url
+		const path = join(bundle, decodeURIComponent(asked))
+		if (!path.startsWith(bundle) || !existsSync(path)) {
+			response.writeHead(404)
+			response.end()
+			return
+		}
+		response.writeHead(200, { 'content-type': inferDistributionContentType(path) })
+		response.end(readFileSync(path))
+	})
+	try {
+		server.listen(0, '127.0.0.1')
+		await once(server, 'listening')
+		const address = server.address()
+		if (address === null || typeof address === 'string') {
+			throw new Error('The bundle server bound no port')
+		}
+		const page = await browser.newPage()
+		const failures: string[] = []
+		page.on('pageerror', (error) => failures.push(String(error)))
+		await page.goto(`http://127.0.0.1:${String(address.port)}/`, { waitUntil: 'load' })
+		const published: unknown = await page.evaluate('globalThis.subject')
+		if (failures.length > 0) throw new Error(`The bundle raised ${failures.join(' | ')}`)
+		if (!arrayOf(isString)(published)) throw new Error('The bundled module published no name list')
+		return published
+	} finally {
+		server.close()
+	}
+}
+/**
+ * Checks each browser publication against its installed declarations in a real browser.
+ * @param stage - The installed consumer to drive.
+ * @param context - The proof context that reports unavailable browser prerequisites.
+ * @returns The compiler diagnostics each browser publication reports.
+ */
+export async function checkDistributionBrowser(
+	stage: DistributionStage,
+	context: TestContext,
+): Promise<readonly string[]> {
+	const driver = DISTRIBUTION_BROWSER_RESOLUTION
+	if (driver === undefined) throw new Error("DISTRIBUTION_RESOLUTIONS carries no 'bundler' row")
+	const entries = stage.entries.filter((entry) => entry.browsable)
+	if (entries.length === 0) return context.skip('No installed entry supports a browser')
+	const readings: Array<readonly string[]> = []
+	for (const entry of entries) {
+		if (!entry.declaration.browsable) {
+			throw new Error(`${entry.subpath} publishes no browser declaration`)
+		}
+		const options = resolveBrowser(resolvePinnedBrowser(), process.platform, process.env)
+		const browser = await launchDistributionBrowser(options).catch((error: unknown) => {
+			const cause = `${renderDistributionBrowser(options)} was rejected: ${String(error)}`
+			if (DISTRIBUTION_RELEASE) throw new Error(`The release gate requires a browser, and ${cause}`)
+			return context.skip(`No browser launched. ${cause}`)
+		})
+		try {
+			const bundle = await bundleDistributionEntry(stage, entry)
+			const published = await readDistributionBrowserExports(browser, bundle)
+			// A browser consumer reads the installed declarations through a bundler, so
+			// that is the one driver this face answers under.
+			const reported = checkDistributionSurface(stage, {
+				entry,
+				extension: 'ts',
+				published,
+				driver,
+			})
+			readings.push(reported)
+		} finally {
+			await browser.close()
+		}
+	}
+	return readings.flat()
 }
 
 // Pack this workspace, install the archive into an isolated consumer, and read the

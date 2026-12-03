@@ -18,7 +18,9 @@ const GUIDE_SPEC = 'guides/worker.md'
 const MODULES = Object.freeze({
 	[PACKAGE_NAME]: 'src/core',
 	'@src/core': 'src/core',
+	'@src/browser': 'src/browser',
 	'@src/server': 'src/server',
+	[`${PACKAGE_NAME}/browser`]: 'src/browser',
 })
 /**
  * Declarations deliberately kept out of the barrel, as `computeSymbolKey` strings.

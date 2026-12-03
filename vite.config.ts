@@ -1,7 +1,8 @@
 import type { PluginOption, UserConfig } from 'vite'
 import { mergeConfig } from 'vite'
 import { createProgressPlugin } from '@orkestrel/test/server'
-import { defineConfig } from 'vitest/config'
+import { playwright } from '@vitest/browser-playwright'
+import { defaultExclude, defineConfig } from 'vitest/config'
 import manifest from './package.json' with { type: 'json' }
 import tsconfig from './tsconfig.json' with { type: 'json' }
 import {
@@ -10,7 +11,26 @@ import {
 	outputBoundary,
 	resolveExternal,
 } from './configs/helpers.js'
+import { resolveBrowser, resolvePinnedBrowser } from './configs/browsers.js'
+import { commands } from './configs/commands.js'
 import { fileURLToPath, URL } from 'node:url'
+
+const browserOptions = resolveBrowser(resolvePinnedBrowser(), process.platform, process.env)
+// Vitest writes a page.screenshot() capture beside its test file unless a directory is named.
+const screenshots = resolveWorkspacePath('tmp/captures/screenshots')
+
+const optimizeDeps = {
+	include: [
+		'@orkestrel/test',
+		'@orkestrel/test/browser',
+		'@orkestrel/contract',
+		'@orkestrel/database',
+		'@orkestrel/emitter',
+		'@orkestrel/pool',
+		'@orkestrel/queue',
+		'@orkestrel/database/browser',
+	],
+}
 
 export function resolveWorkspacePath(relativePath: string): string {
 	return fileURLToPath(new URL(relativePath, import.meta.url))
@@ -170,6 +190,52 @@ export function srcCore(override?: UserConfig): UserConfig {
 	return mergeOverride(project, override)
 }
 
+function resolveBrowserFilename(): string {
+	return 'index.js'
+}
+
+export function srcBrowser(override?: UserConfig): UserConfig {
+	const project: UserConfig = {
+		resolve,
+		optimizeDeps,
+		publicDir: false,
+		plugins: [outputBoundary('dist/src/browser'), environmentBoundary('src/browser')],
+		build: {
+			emptyOutDir: true,
+			sourcemap: true,
+			minify: false,
+			lib: {
+				entry: resolveWorkspacePath('src/browser/index.ts'),
+				formats: ['es'],
+				fileName: resolveBrowserFilename,
+			},
+			outDir: 'dist/src/browser',
+			rolldownOptions: {
+				onLog: enforceBuildLog,
+				external: resolveSourceExternal,
+				output: { paths: { '@src/core': '../core/index.js' } },
+			},
+		},
+		test: {
+			name: { label: 'src:browser', color: 'yellow' },
+			include: ['tests/src/browser/**/*.test.ts'],
+			exclude: ['tests/src/core/**/*.test.ts'],
+			setupFiles: ['./tests/setup.ts', './tests/setupBrowser.ts'],
+
+			browser: {
+				enabled: true,
+				provider: playwright(browserOptions),
+				commands,
+				screenshotDirectory: screenshots,
+				instances: [{ browser: 'chromium', headless: true }],
+			},
+			fileParallelism: false,
+			sequence: { groupOrder: 1 },
+		},
+	}
+	return mergeOverride(project, override)
+}
+
 function resolveServerFilename(format: string): string {
 	return format === 'es' ? 'index.js' : 'index.cjs'
 }
@@ -269,6 +335,26 @@ export function setup(override?: UserConfig): UserConfig {
 	return mergeOverride(project, override)
 }
 
+export function setupBrowser(override?: UserConfig): UserConfig {
+	const project: UserConfig = {
+		resolve,
+		optimizeDeps,
+		test: {
+			name: { label: 'setup:browser', color: 'blue' },
+			include: ['tests/setupBrowser.test.ts', 'tests/setupStyles.test.ts'],
+			setupFiles: ['./tests/setup.ts', './tests/setupBrowser.ts'],
+			browser: {
+				enabled: true,
+				provider: playwright(browserOptions),
+				commands,
+				screenshotDirectory: screenshots,
+				instances: [{ browser: 'chromium', headless: true }],
+			},
+		},
+	}
+	return mergeOverride(project, override)
+}
+
 export function guides(override?: UserConfig): UserConfig {
 	const project: UserConfig = {
 		resolve,
@@ -319,6 +405,9 @@ export function distribution(override?: UserConfig): UserConfig {
 	return mergeOverride(project, override)
 }
 
+// A browser-hosted face's bench reads host APIs that Node lacks, so only `bench:browser` runs it.
+const browserBenches = ['tests/src/browser/**/*.bench.ts']
+
 // A workbench, not a proof. No gate selects this project. Run in test mode by the
 // `test:probe` script, it collects `tmp/probes/**/*.test.ts`. Run in benchmark mode by the
 // `test:bench` script, it collects `*.bench.ts` files under `tmp/probes` and `tests`, other
@@ -336,7 +425,34 @@ export function probe(override?: UserConfig): UserConfig {
 			fileParallelism: false,
 			sequence: { groupOrder: 1 },
 			pool: 'threads',
-			benchmark: { include: ['tmp/probes/**/*.bench.ts', 'tests/**/*.bench.ts'] },
+			benchmark: {
+				include: ['tmp/probes/**/*.bench.ts', 'tests/**/*.bench.ts'],
+				// A set `exclude` replaces Vitest's default, so the default is kept.
+				exclude: [...defaultExclude, ...browserBenches],
+			},
+		},
+	}
+	return mergeOverride(project, override)
+}
+
+// Runs the browser benches in Playwright Chromium beside the `probe` workbench, through the
+// `test:bench` script. No gate selects this project, and it collects no test file.
+export function benchBrowser(override?: UserConfig): UserConfig {
+	const project: UserConfig = {
+		resolve,
+		optimizeDeps,
+		test: {
+			name: { label: 'bench:browser', color: 'black' },
+			include: [],
+			setupFiles: ['./tests/setup.ts', './tests/setupBrowser.ts'],
+			browser: {
+				enabled: true,
+				provider: playwright(browserOptions),
+				commands,
+				screenshotDirectory: screenshots,
+				instances: [{ browser: 'chromium', headless: true }],
+			},
+			benchmark: { include: browserBenches },
 		},
 	}
 	return mergeOverride(project, override)
@@ -348,6 +464,19 @@ export default defineConfig({
 	test: {
 		// Vitest 5.0.5 hands cached code to the module runner as bytes, which breaks stack mapping.
 		fsModuleCache: false,
-		projects: [srcCore, srcServer, policy, config, setup, guides, tree, distribution, probe],
+		projects: [
+			srcCore,
+			srcBrowser,
+			srcServer,
+			policy,
+			config,
+			setup,
+			setupBrowser,
+			guides,
+			tree,
+			distribution,
+			probe,
+			benchBrowser,
+		],
 	},
 })

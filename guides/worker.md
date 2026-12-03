@@ -16,10 +16,13 @@ when each value is validated, and which validator a runtime `null` reaches, see
 The worker is observable through its own `emitter` — see [Observing](#observing). For CPU
 parallelism, `createNodeWorker` (`@orkestrel/worker/server`) specializes
 `createWorker` over a pool of `node:worker_threads`, with `serveWorker` as the worker-side
-entry; the structured-clone boundary is narrowed by `input` / `result` guards with no
-`as`. Source: [`src/core`](../src/core) (the `Worker` facade) and [`src/server`](../src/server)
-(the thread pool and the worker-side entry). Surfaced through the `@orkestrel/worker` and
-`@orkestrel/worker/server` exports.
+entry, and `createWebWorker` (`@orkestrel/worker/browser`) specializes it over module Web Workers,
+with `serveWebWorker`, optional zero-copy `transfer` buffers, and `registerServiceWorker` for
+offline Service Workers; the structured-clone boundary is narrowed by `input` / `result` guards with
+no `as`. Source: [`src/core`](../src/core) (the `Worker` facade),
+[`src/browser`](../src/browser) (Web Workers and Service Worker registration), and
+[`src/server`](../src/server) (the Node thread pool and worker-side entry). Surfaced through the
+`@orkestrel/worker`, `@orkestrel/worker/browser`, and `@orkestrel/worker/server` exports.
 
 ## Surface
 
@@ -49,6 +52,9 @@ The package publishes these factories. `createWorker` is the `@orkestrel/worker`
 | Name                   | Kind     | Signature                                                                                                             | Summary                                                                                                                                                                                                                                               |
 | ---------------------- | -------- | --------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `createWorker`         | function | `<TInput, TResource, TResult>(options: WorkerOptions<TInput, TResource, TResult>) => QueueInterface<TInput, TResult>` | Creates a resource-backed job worker — a `Queue` (`@orkestrel/queue`) composed with a `Pool` (`@orkestrel/pool`), where each enqueued input runs through the handler against an automatically acquired pooled resource released when the job settles. |
+| `createBrowserThread`  | function | `(script: string \| URL, options?: BrowserThreadOptions) => Promise<WebThread>`                                       | Starts one browser module Web Worker and resolves it as a `WebThread`.                                                                                                                                                                                |
+| `createWebWorker`      | function | `<TInput, TResult>(options: WebWorkerOptions<TInput, TResult>) => QueueInterface<TInput, TResult>`                    | Creates a queued, pooled worker backed by browser module Web Workers.                                                                                                                                                                                 |
+| `serveWebWorker`       | function | `<TInput, TResult>(options: ServeWebWorkerOptions<TInput, TResult>) => void`                                          | Registers the browser worker-side run and abort protocol on a module Web Worker scope or port.                                                                                                                                                        |
 | `createJSONQueueStore` | function | `<TInput extends ContractShape>(path: string, input: TInput) => QueueStoreInterface<Infer<TInput>>`                   | Creates a persistent JSON-file `QueueStoreInterface` — the core `createDatabaseQueueStore` over a server `createJSONDriver`.                                                                                                                          |
 | `createNodeWorker`     | function | `<TInput, TResult>(options: NodeWorkerOptions<TInput, TResult>) => QueueInterface<TInput, TResult>`                   | Creates a CPU-parallel worker over `node:worker_threads` — a thin specialization of the core `createWorker` whose pooled resource is a worker thread.                                                                                                 |
 | `serveWorker`          | function | `<TInput, TResult>(options: ServeWorkerOptions<TInput, TResult>) => void`                                             | Registers a worker-thread handler — the worker-side half of `createNodeWorker`.                                                                                                                                                                       |
@@ -84,27 +90,88 @@ The thread-level functions behind `createNodeWorker`:
 | `createThread` | function | `(script: string \| URL, workerData?: unknown) => Promise<NodeThread>` | Creates one live worker thread and resolves it as a `NodeThread` after it comes online. |
 | `isReply`      | function | `(value: unknown, id: string) => value is Reply`                       | Narrows an inbound `message` to a `Reply` for a given correlation `id` — no assertion.  |
 
+### Browser helpers
+
+Browser capability checks, Service Worker registration, and reply/port narrowing from `@orkestrel/worker/browser`:
+
+```ts
+import {
+	createBrowserThread,
+	createWebWorker,
+	isWebReply,
+	isWebWorkerPort,
+	registerServiceWorker,
+	serveWebWorker,
+	supportsServiceWorker,
+	supportsWebWorker,
+} from '@orkestrel/worker/browser'
+
+const isNumber = (value: unknown): value is number => typeof value === 'number'
+
+if (supportsServiceWorker()) {
+	const sw = await registerServiceWorker('/sw.js', { scope: '/' })
+	await sw.update()
+}
+if (supportsWebWorker()) {
+	const thread = await createBrowserThread(new URL('./worker.js', import.meta.url), {
+		name: 'double',
+	})
+	thread.worker.terminate()
+	const worker = createWebWorker({
+		script: new URL('./worker.js', import.meta.url),
+		input: isNumber,
+		result: isNumber,
+	})
+	await worker.destroy()
+}
+
+const channel = new MessageChannel()
+if (isWebWorkerPort(channel.port1)) {
+	serveWebWorker({ input: isNumber, handler: (value) => value * 2, port: channel.port1 })
+}
+isWebReply({ id: 'job-1', ok: true, value: 42 }, 'job-1') // true
+```
+
+| Name                    | Kind     | Signature                                                                                 | Summary                                                                                   |
+| ----------------------- | -------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `isWebReply`            | function | `(value: unknown, id: string) => value is WebReply`                                       | Narrows an inbound worker message to a `WebReply` for a correlation `id`.                 |
+| `isWebWorkerPort`       | function | `(value: unknown) => value is WebWorkerPort`                                              | Narrows an unknown scope or port value to a `WebWorkerPort`.                              |
+| `supportsWebWorker`     | function | `() => boolean`                                                                           | Checks whether the current browser environment exposes the Web `Worker` constructor.      |
+| `supportsServiceWorker` | function | `() => boolean`                                                                           | Checks whether the current secure context exposes `navigator.serviceWorker`.              |
+| `registerServiceWorker` | function | `(script: string \| URL, options?: ServiceWorkerOptions) => Promise<ServiceWorkerHandle>` | Registers a Service Worker script in a supporting browser context and returns its handle. |
+
 ### Classes
 
-The classes the core and server faces export:
+The classes the core, browser, and server faces export:
 
-| Name     | Kind  | Signature                                                                                                                 | Summary                                                                                                                                                           |
-| -------- | ----- | ------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Job`    | class | `new <TResult>(thread: NodeThread, input: unknown, context: QueueContext, result: Guard<TResult>) => Job<TResult>`        | Represents one dispatched worker-thread job — the lifecycle entity behind a job posted to a leased `NodeThread`, whose `promise` settles with the narrowed reply. |
-| `Worker` | class | `new <TInput, TResource, TResult>(options: WorkerOptions<TInput, TResource, TResult>) => QueueInterface<TInput, TResult>` | Represents a resource-backed job worker — a thin facade composing a `Queue` (`@orkestrel/queue`) with a `Pool` (`@orkestrel/pool`).                               |
+| Name            | Kind  | Signature                                                                                                                                                    | Summary                                                                                                                                                           |
+| --------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BrowserJob`    | class | `new <TResult>(thread: WebThread, input: unknown, context: QueueContext, result: Guard<TResult>, transfer?: readonly Transferable[]) => BrowserJob<TResult>` | Represents one dispatched Web Worker job whose `promise` settles with the guarded reply.                                                                          |
+| `BrowserThread` | class | `new (script: string \| URL, options?: BrowserThreadOptions) => WebThread`                                                                                   | Represents a live browser module Web Worker and its latched terminal liveness state.                                                                              |
+| `WebWorker`     | class | `new <TInput, TResult>(options: WebWorkerOptions<TInput, TResult>) => WebWorker<TInput, TResult>`                                                            | Represents the composition entity backing `createWebWorker` over browser Web Workers.                                                                             |
+| `Job`           | class | `new <TResult>(thread: NodeThread, input: unknown, context: QueueContext, result: Guard<TResult>) => Job<TResult>`                                           | Represents one dispatched worker-thread job — the lifecycle entity behind a job posted to a leased `NodeThread`, whose `promise` settles with the narrowed reply. |
+| `Worker`        | class | `new <TInput, TResource, TResult>(options: WorkerOptions<TInput, TResource, TResult>) => QueueInterface<TInput, TResult>`                                    | Represents a resource-backed job worker — a thin facade composing a `Queue` (`@orkestrel/queue`) with a `Pool` (`@orkestrel/pool`).                               |
 
 ### Types
 
-Each type and interface the core and server faces publish:
+Each type and interface the core, browser, and server faces publish:
 
-| Name                 | Kind      | Signature                                                                                                                                      | Summary                                                                                                                                                                                               |
-| -------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `WorkerHandler`      | type      | `(input: TInput, resource: TResource, context: QueueContext) => Promise<TResult> \| TResult`                                                   | Runs one worker job with a leased pool resource.                                                                                                                                                      |
-| `WorkerOptions`      | interface | `{ on?, error?, handler, pool, concurrency?, retries?, timeout?, store? }`                                                                     | Configures `createWorker`.                                                                                                                                                                            |
-| `NodeWorkerOptions`  | interface | `{ on?, error?, script, input, result, workerData?, concurrency?, retries?, timeout?, store? }`                                                | Configures `createNodeWorker` — a CPU-parallel worker over `node:worker_threads`.                                                                                                                     |
-| `ServeWorkerOptions` | interface | `{ input, handler }`                                                                                                                           | Configures `serveWorker` — the worker-side entry a thread script registers.                                                                                                                           |
-| `NodeThread`         | interface | `{ worker, alive, death }`                                                                                                                     | Represents a live worker thread plus its latched liveness state — the pooled resource a `createNodeWorker` leases per job.                                                                            |
-| `Reply`              | type      | `{ readonly id: string; readonly ok: true; readonly value: unknown; } \| { readonly id: string; readonly ok: false; readonly error: string; }` | Represents a thread→main reply envelope — a success carrying an opaque `value`, or a failure with a message — the reply half of the wire protocol `createNodeWorker` posts and `serveWorker` answers. |
+| Name                    | Kind      | Signature                                                                                                                                      | Summary                                                                                                                                                                                               |
+| ----------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WorkerHandler`         | type      | `(input: TInput, resource: TResource, context: QueueContext) => Promise<TResult> \| TResult`                                                   | Runs one worker job with a leased pool resource.                                                                                                                                                      |
+| `WorkerOptions`         | interface | `{ on?, error?, handler, pool, concurrency?, retries?, timeout?, store? }`                                                                     | Configures `createWorker`.                                                                                                                                                                            |
+| `NodeWorkerOptions`     | interface | `{ on?, error?, script, input, result, workerData?, concurrency?, retries?, timeout?, store? }`                                                | Configures `createNodeWorker` — a CPU-parallel worker over `node:worker_threads`.                                                                                                                     |
+| `ServeWorkerOptions`    | interface | `{ input, handler }`                                                                                                                           | Configures `serveWorker` — the worker-side entry a thread script registers.                                                                                                                           |
+| `NodeThread`            | interface | `{ worker, alive, death }`                                                                                                                     | Represents a live worker thread plus its latched liveness state — the pooled resource a `createNodeWorker` leases per job.                                                                            |
+| `Reply`                 | type      | `{ readonly id: string; readonly ok: true; readonly value: unknown; } \| { readonly id: string; readonly ok: false; readonly error: string; }` | Represents a thread→main reply envelope — a success carrying an opaque `value`, or a failure with a message — the reply half of the wire protocol `createNodeWorker` posts and `serveWorker` answers. |
+| `WebReply`              | type      | `{ readonly id: string; readonly ok: true; readonly value: unknown; } \| { readonly id: string; readonly ok: false; readonly error: string; }` | Represents a worker-to-main reply envelope in the browser Web Worker wire protocol.                                                                                                                   |
+| `WebWorkerPort`         | interface | `{ postMessage(), addEventListener() }`                                                                                                        | Represents a message port or dedicated worker global scope accepted by `serveWebWorker`.                                                                                                              |
+| `WebThread`             | interface | `{ worker, alive, death }`                                                                                                                     | Represents a live module Web Worker plus its latched terminal liveness state.                                                                                                                         |
+| `BrowserThreadOptions`  | interface | `{ name? }`                                                                                                                                    | Configures `createBrowserThread` when starting one browser module Web Worker.                                                                                                                         |
+| `WebWorkerOptions`      | interface | `{ on?, error?, script, name?, input, result, transfer?, concurrency?, retries?, timeout?, store? }`                                           | Configures `createWebWorker` — a queued, pooled worker backed by browser module Web Workers.                                                                                                          |
+| `ServeWebWorkerOptions` | interface | `{ input, handler, transfer?, port? }`                                                                                                         | Configures `serveWebWorker` — the worker-side handler registered inside a browser Web Worker.                                                                                                         |
+| `ServiceWorkerOptions`  | interface | `{ scope?, type?, updateViaCache?, signal? }`                                                                                                  | Configures `registerServiceWorker` when registering an offline Service Worker script.                                                                                                                 |
+| `ServiceWorkerHandle`   | interface | `{ registration, ready(), update(), unregister() }`                                                                                            | Represents a registered Service Worker lifecycle handle returned by `registerServiceWorker`.                                                                                                          |
 
 `Worker` implements `@orkestrel/queue`'s `QueueInterface`, and `createWorker` and
 `createNodeWorker` return that interface. Its `emitter` / `count` / `active` / `paused` / `stopped`
@@ -569,6 +636,9 @@ These tests pin the behaviour this guide documents:
 - [`tests/src/core/factories.test.ts`](../tests/src/core/factories.test.ts) —
   `createWorker` returns a working `QueueInterface` end to end and honours its options +
   status surface.
+- [`tests/src/browser/factories.test.ts`](../tests/src/browser/factories.test.ts) — Playwright Chromium execution of `createBrowserThread` and `createWebWorker` (`double`, zero-copy `ArrayBuffer` `transfer`, abort termination and recovery, and result-guard failure).
+- [`tests/src/browser/helpers.test.ts`](../tests/src/browser/helpers.test.ts) — `isWebReply`, `isWebWorkerPort`, `supportsWebWorker`, and `supportsServiceWorker` in Chromium.
+- [`tests/src/browser/handlers.test.ts`](../tests/src/browser/handlers.test.ts) — `serveWebWorker` run envelopes over `MessageChannel` and main-thread window no-op.
 - [`tests/src/server/factories.test.ts`](../tests/src/server/factories.test.ts) —
   `createJSONQueueStore` over a real temp file: entries persist across store instances on
   the same path (a second store `load`s the first's work), a nested-object input survives
