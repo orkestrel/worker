@@ -1,5 +1,5 @@
 import type { QueueInterface } from '@orkestrel/queue'
-import type { BrowserThreadOptions, WebThread, WebWorkerOptions } from './types.js'
+import type { BrowserThreadOptions, WebThread, WebWorkerOptions, WebWorkerScript } from './types.js'
 import { BrowserThread } from './BrowserThread.js'
 import { WebWorker } from './WebWorker.js'
 
@@ -9,7 +9,7 @@ import { WebWorker } from './WebWorker.js'
  * @remarks
  * Wraps {@link BrowserThread} for standalone callers driving one worker outside a queue pool.
  *
- * @param script - The module worker URL or path
+ * @param script - The module worker URL, path, or factory returning a `Worker`
  * @param options - Optional worker `name`
  * @returns A promise resolving the live {@link WebThread} handle
  *
@@ -22,7 +22,7 @@ import { WebWorker } from './WebWorker.js'
  * ```
  */
 export function createBrowserThread(
-	script: string | URL,
+	script: WebWorkerScript,
 	options?: BrowserThreadOptions,
 ): Promise<WebThread> {
 	return new BrowserThread(script, options).ready

@@ -6,7 +6,7 @@ import type {
 	QueueInterface,
 	QueueStoreInterface,
 } from '@orkestrel/queue'
-import type { WebThread, WebWorkerOptions } from './types.js'
+import type { WebThread, WebWorkerOptions, WebWorkerScript } from './types.js'
 import { createWorker } from '@src/core'
 import { attempt } from '@orkestrel/contract'
 import { BrowserJob } from './BrowserJob.js'
@@ -38,7 +38,7 @@ import { BrowserThread } from './BrowserThread.js'
 export class WebWorker<TInput, TResult> {
 	readonly #on: EmitterHooks<QueueEventMap<TResult>> | undefined
 	readonly #error: EmitterErrorHandler | undefined
-	readonly #script: string | URL
+	readonly #script: WebWorkerScript
 	readonly #name: string | undefined
 	readonly #input: Guard<TInput>
 	readonly #result: Guard<TResult>

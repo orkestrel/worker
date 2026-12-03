@@ -31,9 +31,13 @@ export function serveWebWorker<TInput, TResult>(
 	const candidate: unknown = options.port ?? globalThis
 	if (!isWebWorkerPort(candidate)) return
 	const port = candidate
+	if ('start' in port && typeof port.start === 'function') {
+		port.start()
+	}
 	const input = options.input
 	const handler = options.handler
 	const transfer = options.transfer
+	const active = new Map<string, AbortController>()
 
 	port.addEventListener('message', (event: MessageEvent) => {
 		const envelope = attempt(() => {
@@ -52,47 +56,19 @@ export function serveWebWorker<TInput, TResult>(
 		const { command, correlation, job, carried, payload } = envelope.value
 		if (typeof correlation !== 'string') return
 		const id = correlation
-		if (command === 'abort') return
+		if (command === 'abort') {
+			const pending = active.get(id)
+			if (pending !== undefined) {
+				active.delete(id)
+				pending.abort()
+			}
+			return
+		}
 		if (command !== 'run' || typeof job !== 'string' || !carried) return
+		if (active.has(id)) return
 		const entry = job
 		const controller = new AbortController()
-		const controllers = new AbortController()
-
-		if (typeof EventTarget === 'function' && port instanceof EventTarget) {
-			port.addEventListener(
-				'message',
-				(abortEvent) => {
-					if (!(abortEvent instanceof MessageEvent)) return
-					const note = attempt(() => {
-						const raw: unknown = abortEvent.data
-						if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
-						return {
-							command: 'command' in raw ? raw.command : undefined,
-							correlation: 'id' in raw ? raw.id : undefined,
-						}
-					})
-					if (note.success && note.value?.command === 'abort' && note.value.correlation === id) {
-						controller.abort()
-					}
-				},
-				{ signal: controllers.signal },
-			)
-		} else {
-			port.addEventListener('message', (abortEvent) => {
-				if (controllers.signal.aborted) return
-				const note = attempt(() => {
-					const raw: unknown = abortEvent.data
-					if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
-					return {
-						command: 'command' in raw ? raw.command : undefined,
-						correlation: 'id' in raw ? raw.id : undefined,
-					}
-				})
-				if (note.success && note.value?.command === 'abort' && note.value.correlation === id) {
-					controller.abort()
-				}
-			})
-		}
+		active.set(id, controller)
 
 		void Promise.resolve()
 			.then(() => {
@@ -102,12 +78,12 @@ export function serveWebWorker<TInput, TResult>(
 				return handler(payload, { id: entry, signal: controller.signal })
 			})
 			.then((result) => {
-				controllers.abort()
+				active.delete(id)
 				const list = transfer === undefined ? [] : [...transfer(result)]
 				port.postMessage({ id, ok: true, value: result }, list)
 			})
 			.catch((error: unknown) => {
-				controllers.abort()
+				active.delete(id)
 				const description = attempt(() => (error instanceof Error ? error.message : String(error)))
 				const message = description.success ? description.value : 'web worker operation failed'
 				try {

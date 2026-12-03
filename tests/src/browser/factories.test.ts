@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { isNumber } from '@orkestrel/contract'
 import { createRecorder, createTeardown } from '@orkestrel/test'
-import { createBrowserThread, createWebWorker } from '@src/browser'
+import { createBrowserThread, createWebWorker, BrowserJob } from '@src/browser'
 import {
 	buildBrowserFixtureURL,
 	isArrayBufferPayload,
@@ -18,6 +18,15 @@ describe('browser factories', () => {
 			const thread = await createBrowserThread(buildBrowserFixtureURL('double.ts'), {
 				name: 'smoke-thread',
 			})
+			expect(thread.alive).toBe(true)
+			expect(thread.death).toBeUndefined()
+			thread.worker.terminate()
+		})
+
+		it('spawns a live module Web Worker from a factory function', async () => {
+			const thread = await createBrowserThread(
+				() => new Worker(buildBrowserFixtureURL('double.ts'), { type: 'module' }),
+			)
 			expect(thread.alive).toBe(true)
 			expect(thread.death).toBeUndefined()
 			thread.worker.terminate()
@@ -87,6 +96,62 @@ describe('browser factories', () => {
 
 			await expect(worker.enqueue(3)).rejects.toThrow('reply did not satisfy result guard')
 			expect(worker.active).toBe(0)
+		})
+
+		it('executes jobs from a bundler-friendly Worker factory script', async () => {
+			const worker = createWebWorker({
+				script: () => new Worker(buildBrowserFixtureURL('double.ts'), { type: 'module' }),
+				input: isNumber,
+				result: isNumber,
+			})
+			teardown.add(() => worker.destroy())
+
+			await expect(worker.enqueue(15)).resolves.toBe(30)
+		})
+
+		it('evaluates the result guard exactly once per reply', async () => {
+			const seen: unknown[] = []
+			const worker = createWebWorker({
+				script: buildBrowserFixtureURL('double.ts'),
+				input: isNumber,
+				result: (value): value is number => {
+					seen.push(value)
+					return typeof value === 'number'
+				},
+			})
+			teardown.add(() => worker.destroy())
+
+			await expect(worker.enqueue(21)).resolves.toBe(42)
+			expect(seen).toEqual([42])
+		})
+
+		it('preserves exact non-Error abort reason values on BrowserJob cancellation', async () => {
+			const thread = await createBrowserThread(buildBrowserFixtureURL('slow.ts'))
+			teardown.add(() => thread.worker.terminate())
+
+			const stringController = new AbortController()
+			const stringJob = new BrowserJob(
+				thread,
+				5_000,
+				{ id: 'abort-string', signal: stringController.signal },
+				isNumber,
+			).promise
+			stringController.abort('custom-reason')
+			await expect(stringJob).rejects.toBe('custom-reason')
+
+			const thread2 = await createBrowserThread(buildBrowserFixtureURL('slow.ts'))
+			teardown.add(() => thread2.worker.terminate())
+
+			const objectReason = Object.freeze({ code: 'STOP' })
+			const objectController = new AbortController()
+			const objectJob = new BrowserJob(
+				thread2,
+				5_000,
+				{ id: 'abort-object', signal: objectController.signal },
+				isNumber,
+			).promise
+			objectController.abort(objectReason)
+			await expect(objectJob).rejects.toBe(objectReason)
 		})
 	})
 })

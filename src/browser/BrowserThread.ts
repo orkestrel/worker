@@ -1,4 +1,4 @@
-import type { BrowserThreadOptions, WebThread } from './types.js'
+import type { BrowserThreadOptions, WebThread, WebWorkerScript } from './types.js'
 
 /**
  * Represents a live browser module Web Worker and its latched terminal liveness state.
@@ -27,17 +27,21 @@ export class BrowserThread implements WebThread {
 	/**
 	 * Spawns a dedicated module Web Worker for `script`.
 	 *
-	 * @param script - The worker module URL or path
-	 * @param options - Optional worker `name` passed to the `Worker` constructor
+	 * @param script - The worker module URL, path, or factory returning a `Worker`
+	 * @param options - Optional worker `name` passed to the `Worker` constructor when `script` is a URL or path
 	 */
-	constructor(script: string | URL, options?: BrowserThreadOptions) {
-		if (typeof globalThis.Worker !== 'function') {
-			throw new Error('Web Worker constructor is unavailable in this environment')
+	constructor(script: WebWorkerScript, options?: BrowserThreadOptions) {
+		if (typeof script === 'function') {
+			this.#worker = script()
+		} else {
+			if (typeof globalThis.Worker !== 'function') {
+				throw new Error('Web Worker constructor is unavailable in this environment')
+			}
+			this.#worker = new globalThis.Worker(script, {
+				type: 'module',
+				...(options?.name !== undefined ? { name: options.name } : {}),
+			})
 		}
-		this.#worker = new globalThis.Worker(script, {
-			type: 'module',
-			...(options?.name !== undefined ? { name: options.name } : {}),
-		})
 		this.#recordErrorHandler = this.#recordError.bind(this)
 		this.#recordMessageErrorHandler = this.#recordMessageError.bind(this)
 		this.#worker.addEventListener('error', this.#recordErrorHandler)

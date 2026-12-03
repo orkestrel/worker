@@ -38,7 +38,24 @@ export type WebReply =
 export interface WebWorkerPort {
 	postMessage(message: unknown, transfer?: Transferable[]): void
 	addEventListener(type: 'message', listener: (event: MessageEvent) => void): void
+	start?(): void
 }
+
+/**
+ * Represents a worker module path, URL, or bundler factory accepted by {@link createBrowserThread} and {@link createWebWorker}.
+ *
+ * @remarks
+ * Allows callers using Vite, Rollup, or Webpack to pass `() => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })` directly alongside plain string or `URL` specifiers.
+ *
+ * @example
+ * ```ts
+ * import type { WebWorkerScript } from '@orkestrel/worker/browser'
+ *
+ * const script: WebWorkerScript = () =>
+ * 	new Worker(new URL('./worker.js', import.meta.url), { type: 'module' })
+ * ```
+ */
+export type WebWorkerScript = string | URL | (() => Worker)
 
 /**
  * Represents a live module Web Worker plus its latched terminal liveness state.
@@ -106,7 +123,7 @@ export interface BrowserThreadOptions {
 export interface WebWorkerOptions<TInput, TResult> {
 	readonly on?: EmitterHooks<QueueEventMap<TResult>>
 	readonly error?: EmitterErrorHandler
-	readonly script: string | URL
+	readonly script: WebWorkerScript
 	readonly name?: string
 	readonly input: Guard<TInput>
 	readonly result: Guard<TResult>

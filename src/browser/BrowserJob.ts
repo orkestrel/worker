@@ -1,7 +1,7 @@
 import type { Guard } from '@orkestrel/contract'
 import type { QueueContext } from '@orkestrel/queue'
 import type { WebThread } from './types.js'
-import { attempt, isError, isRecord } from '@orkestrel/contract'
+import { isError, isRecord } from '@orkestrel/contract'
 import { BrowserThread } from './BrowserThread.js'
 import { isWebReply } from './helpers.js'
 
@@ -124,20 +124,12 @@ export class BrowserJob<TResult> {
 			this.#fail(new Error(value.error))
 			return
 		}
-		const narrowed = attempt(() => this.#result(value.value))
-		if (!narrowed.success) {
-			this.#fail(narrowed.error)
-			return
-		}
-		if (!narrowed.value) {
-			this.#fail(new Error('reply did not satisfy result guard'))
-			return
-		}
-		this.#cleanup()
-		this.#settled = true
-		const accepted: unknown = value.value
-		if (this.#result(accepted)) {
-			this.#fulfill(accepted)
+		const reply: unknown = value.value
+		try {
+			if (this.#result(reply)) this.#succeed(reply)
+			else this.#fail(new Error('reply did not satisfy result guard'))
+		} catch (error: unknown) {
+			this.#fail(error)
 		}
 	}
 
@@ -162,8 +154,7 @@ export class BrowserJob<TResult> {
 			// Best-effort cooperative notification before hard termination.
 		}
 		this.#evict()
-		const reason: unknown = this.#context.signal.reason
-		this.#reject(reason instanceof Error ? reason : new Error(String(reason)))
+		this.#reject(this.#context.signal.reason)
 	}
 
 	#evict(): void {
@@ -172,6 +163,13 @@ export class BrowserJob<TResult> {
 			return
 		}
 		this.#worker.terminate()
+	}
+
+	#succeed(value: TResult): void {
+		if (this.#settled) return
+		this.#settled = true
+		this.#cleanup()
+		this.#fulfill(value)
 	}
 
 	#fail(reason: unknown): void {
