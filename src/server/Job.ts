@@ -25,12 +25,21 @@ import { Thread } from './Thread.js'
  * contains the cooperative `abort` post, evicts the thread, and observes `terminate()`
  * settlement because CPU-bound work cannot honour the signal.
  *
+ * The job moves through `running`, `draining`, and `settled`. With `grace` at `0`, an abort
+ * terminates at once as described. With a positive `grace`, an abort posts
+ * `{ id, command: 'abort' }` and enters `draining`: a matching reply within `grace` milliseconds
+ * rejects the job with the exact `signal.reason` and leaves the thread alive and pooled, while a
+ * thread `error`, `exit`, `messageerror`, malformed reply, or the expired `grace` timer evicts and
+ * terminates the thread first and then rejects with that same reason. A signal that is already
+ * aborted at dispatch with a positive `grace` rejects without posting work or terminating the
+ * thread.
+ *
  * It owns stable `message` / `messageerror` / death listener identities, settlement,
  * result-guard containment, and abort eviction for one dispatch. Deserialization failure, a
  * matching-id malformed reply, and abort each evict and terminate the thread before rejecting,
  * with termination failure preserved. Non-record, id-less, hostile-id, and foreign-id chatter
  * is ignored. Every per-job listener (`message` / `messageerror` / `error` / `exit` / `abort`)
- * is removed on settle.
+ * and the `grace` timer are removed on settle.
  *
  * Eviction reaches `alive` for a {@link NodeThread} this package produced. Against a
  * consumer-supplied `NodeThread` an abort or a `messageerror` still terminates the supplied
@@ -57,6 +66,7 @@ export class Job<TResult> {
 	readonly #input: unknown
 	readonly #context: QueueContext
 	readonly #result: Guard<TResult>
+	readonly #grace: number
 	readonly #id = crypto.randomUUID()
 	readonly #promise: Promise<TResult>
 	readonly #fulfill: (value: TResult | PromiseLike<TResult>) => void
@@ -66,14 +76,23 @@ export class Job<TResult> {
 	readonly #errorHandler: (error: Error) => void
 	readonly #exitHandler: () => void
 	readonly #abortHandler: () => void
-	#settled = false
+	readonly #expireHandler: () => void
+	#state: 'running' | 'draining' | 'settled' = 'running'
+	#timer: ReturnType<typeof setTimeout> | undefined
 
-	constructor(thread: NodeThread, input: unknown, context: QueueContext, result: Guard<TResult>) {
+	constructor(
+		thread: NodeThread,
+		input: unknown,
+		context: QueueContext,
+		result: Guard<TResult>,
+		grace = 0,
+	) {
 		this.#thread = thread
 		this.#worker = thread.worker
 		this.#input = input
 		this.#context = context
 		this.#result = result
+		this.#grace = grace
 		const settlement = Promise.withResolvers<TResult>()
 		this.#promise = settlement.promise
 		this.#fulfill = settlement.resolve
@@ -83,6 +102,7 @@ export class Job<TResult> {
 		this.#errorHandler = this.#error.bind(this)
 		this.#exitHandler = this.#exit.bind(this)
 		this.#abortHandler = this.#abort.bind(this)
+		this.#expireHandler = this.#expire.bind(this)
 		this.#start()
 	}
 
@@ -100,7 +120,8 @@ export class Job<TResult> {
 		this.#worker.on('error', this.#errorHandler)
 		this.#worker.on('exit', this.#exitHandler)
 		if (this.#context.signal.aborted) {
-			this.#abort()
+			if (this.#grace > 0) this.#fail(this.#context.signal.reason)
+			else this.#abort()
 			return
 		}
 		this.#context.signal.addEventListener('abort', this.#abortHandler, { once: true })
@@ -121,7 +142,11 @@ export class Job<TResult> {
 		const id = attempt(() => value.id)
 		if (!id.success || id.value !== this.#id) return
 		if (!isReply(value, this.#id)) {
-			this.#terminate(new Error('worker reply was malformed'))
+			this.#terminate(this.#cause(new Error('worker reply was malformed')))
+			return
+		}
+		if (this.#state === 'draining') {
+			this.#fail(this.#context.signal.reason)
 			return
 		}
 		if (value.ok) {
@@ -138,18 +163,25 @@ export class Job<TResult> {
 	}
 
 	#messageError(error: Error): void {
-		this.#terminate(error)
+		this.#terminate(this.#cause(error))
 	}
 
 	#error(error: Error): void {
-		this.#fail(error)
+		if (this.#state === 'draining') this.#terminate(this.#context.signal.reason)
+		else this.#fail(error)
 	}
 
 	#exit(): void {
-		this.#fail(this.#thread.death ?? new Error('worker thread exited'))
+		if (this.#state === 'draining') this.#terminate(this.#context.signal.reason)
+		else this.#fail(this.#thread.death ?? new Error('worker thread exited'))
 	}
 
 	#abort(): void {
+		if (this.#state !== 'running') return
+		if (this.#grace > 0) {
+			this.#drain()
+			return
+		}
 		const notification: unknown[] = []
 		try {
 			this.#worker.postMessage({ id: this.#id, command: 'abort' })
@@ -159,9 +191,31 @@ export class Job<TResult> {
 		this.#terminate(this.#context.signal.reason, notification)
 	}
 
+	// Posts the cooperative abort and waits up to `grace` for the thread's matching reply.
+	#drain(): void {
+		this.#context.signal.removeEventListener('abort', this.#abortHandler)
+		try {
+			this.#worker.postMessage({ id: this.#id, command: 'abort' })
+		} catch (cause: unknown) {
+			this.#terminate(this.#context.signal.reason, [cause])
+			return
+		}
+		this.#state = 'draining'
+		this.#timer = setTimeout(this.#expireHandler, this.#grace)
+	}
+
+	#expire(): void {
+		if (this.#state === 'draining') this.#terminate(this.#context.signal.reason)
+	}
+
+	// While draining, every terminal path reports the abort reason rather than its own cause.
+	#cause(error: unknown): unknown {
+		return this.#state === 'draining' ? this.#context.signal.reason : error
+	}
+
 	#terminate(error: unknown, notification: readonly unknown[] = []): void {
-		if (this.#settled) return
-		this.#settled = true
+		if (this.#state === 'settled') return
+		this.#state = 'settled'
 		this.#detach()
 		if (this.#thread instanceof Thread) this.#thread.evict()
 		const termination = attempt(() => this.#worker.terminate())
@@ -190,20 +244,21 @@ export class Job<TResult> {
 	}
 
 	#succeed(value: TResult): void {
-		if (this.#settled) return
-		this.#settled = true
+		if (this.#state !== 'running') return
+		this.#state = 'settled'
 		this.#detach()
 		this.#fulfill(value)
 	}
 
 	#fail(error: unknown): void {
-		if (this.#settled) return
-		this.#settled = true
+		if (this.#state === 'settled') return
+		this.#state = 'settled'
 		this.#detach()
 		this.#reject(error)
 	}
 
 	#detach(): void {
+		clearTimeout(this.#timer)
 		this.#worker.off('message', this.#messageHandler)
 		this.#worker.off('messageerror', this.#messageErrorHandler)
 		this.#worker.off('error', this.#errorHandler)

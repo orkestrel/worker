@@ -195,6 +195,7 @@ describe('server factories', () => {
 					concurrency: 1,
 					retries: 0,
 					timeout: 5_000,
+					grace: 0,
 					store: createMemoryQueueStore(numberShape()),
 				},
 				reads,
@@ -211,6 +212,7 @@ describe('server factories', () => {
 					'concurrency',
 					'retries',
 					'timeout',
+					'grace',
 					'store',
 				])
 				probe.replace({
@@ -223,12 +225,13 @@ describe('server factories', () => {
 					concurrency: 2,
 					retries: 1,
 					timeout: 1,
+					grace: -1,
 					store: createMemoryQueueStore(numberShape()),
 				})
 
 				await expect(worker.enqueue(1)).resolves.toEqual(payload)
 				await expect(worker.enqueue(2)).resolves.toEqual(payload)
-				expect(reads.count).toBe(10)
+				expect(reads.count).toBe(11)
 			} finally {
 				await worker.destroy()
 			}

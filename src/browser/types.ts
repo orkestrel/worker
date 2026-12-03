@@ -104,7 +104,9 @@ export interface BrowserThreadOptions {
  * @remarks
  * Composes core `createWorker` with pooled `Worker` instances and structured-clone boundary
  * guards. Optional `transfer` returns `Transferable` handles moved zero-copy to the worker on
- * dispatch.
+ * dispatch. Optional `grace` is the milliseconds an aborted job waits for the worker to answer
+ * the cooperative abort before terminating it; a worker that answers in time stays pooled. It
+ * must be a safe integer in `0..2_147_483_647`. Default: `0`, which terminates at once.
  *
  * @typeParam TInput - The structured-cloneable input payload inferred from `input`
  * @typeParam TResult - The narrowed reply type inferred from `result`
@@ -131,6 +133,7 @@ export interface WebWorkerOptions<TInput, TResult> {
 	readonly concurrency?: number
 	readonly retries?: number
 	readonly timeout?: number
+	readonly grace?: number
 	readonly store?: QueueStoreInterface<TInput>
 }
 
@@ -202,4 +205,156 @@ export interface ServiceWorkerHandle {
 	ready(): Promise<ServiceWorkerRegistration>
 	update(): Promise<ServiceWorkerRegistration>
 	unregister(): Promise<boolean>
+}
+
+/**
+ * Names the fetch strategy {@link serveServiceWorker} applies to one same-origin `GET` request.
+ *
+ * @remarks
+ * - `cache` — answers from the versioned cache and fetches and stores on a miss.
+ * - `network` — fetches and stores, then falls back to the cache, then to the navigation `shell`.
+ * - `revalidate` — answers from the cache at once and refreshes the entry in the background; a
+ *   miss behaves as `network`.
+ * - `bypass` — leaves the request to the browser without calling `respondWith`.
+ *
+ * @example
+ * ```ts
+ * import type { ServiceWorkerStrategy } from '@orkestrel/worker/browser'
+ *
+ * const strategy: ServiceWorkerStrategy = 'revalidate'
+ * ```
+ */
+export type ServiceWorkerStrategy = 'cache' | 'network' | 'revalidate' | 'bypass'
+
+/**
+ * Names the versioned Cache Storage entry {@link serveServiceWorker} owns.
+ *
+ * @remarks
+ * The cache key is `${name}-${version}`. On `activate`, every cache key that starts with
+ * `${name}-` and differs from the current key is deleted, and caches under other names are left
+ * untouched.
+ *
+ * @example
+ * ```ts
+ * import type { ServiceWorkerCacheOptions } from '@orkestrel/worker/browser'
+ *
+ * const cache: ServiceWorkerCacheOptions = { name: 'app', version: '1.0.0' }
+ * ```
+ */
+export interface ServiceWorkerCacheOptions {
+	readonly name: string
+	readonly version: string
+}
+
+/**
+ * Represents the structural `install` or `activate` event {@link serveServiceWorker} extends.
+ *
+ * @remarks
+ * Mirrors the `waitUntil` member of the Service Worker `ExtendableEvent`, so the real event and a
+ * test recorder both satisfy it.
+ *
+ * @example
+ * ```ts
+ * import type { ServiceWorkerLifecycleEvent } from '@orkestrel/worker/browser'
+ *
+ * const pending: Promise<unknown>[] = []
+ * const event: ServiceWorkerLifecycleEvent = { waitUntil: (promise) => void pending.push(promise) }
+ * ```
+ */
+export interface ServiceWorkerLifecycleEvent {
+	waitUntil(promise: Promise<unknown>): void
+}
+
+/**
+ * Represents the structural `fetch` event {@link serveServiceWorker} answers.
+ *
+ * @remarks
+ * Mirrors the `request`, `respondWith`, and `waitUntil` members of the Service Worker
+ * `FetchEvent`, so the real event and a test recorder both satisfy it.
+ *
+ * @example
+ * ```ts
+ * import type { ServiceWorkerFetchEvent } from '@orkestrel/worker/browser'
+ *
+ * const event: ServiceWorkerFetchEvent = {
+ * 	request: new Request('/index.html'),
+ * 	respondWith: (response) => void response,
+ * 	waitUntil: (promise) => void promise,
+ * }
+ * ```
+ */
+export interface ServiceWorkerFetchEvent extends ServiceWorkerLifecycleEvent {
+	readonly request: Request
+	respondWith(response: Response | Promise<Response>): void
+}
+
+/**
+ * Represents the Service Worker global scope {@link serveServiceWorker} registers its listeners on.
+ *
+ * @remarks
+ * A structural subset of `ServiceWorkerGlobalScope`: `location` is the worker script URL,
+ * `clients.claim` and `skipWaiting` apply the `immediate` option, and `addEventListener` receives
+ * the `install`, `activate`, and `fetch` listeners. A Window scope, which exposes `document`, never
+ * satisfies it.
+ *
+ * @example
+ * ```ts
+ * import type { ServiceWorkerTarget } from '@orkestrel/worker/browser'
+ *
+ * const target: ServiceWorkerTarget = {
+ * 	location: { origin: 'https://example.com', href: 'https://example.com/sw.js' },
+ * 	clients: { claim: () => Promise.resolve() },
+ * 	skipWaiting: () => Promise.resolve(),
+ * 	addEventListener: () => undefined,
+ * }
+ * ```
+ */
+export interface ServiceWorkerTarget {
+	readonly location: { readonly origin: string; readonly href: string }
+	readonly clients: { claim(): Promise<void> }
+	skipWaiting(): Promise<void>
+	addEventListener(
+		type: 'install' | 'activate',
+		listener: (event: ServiceWorkerLifecycleEvent) => void,
+	): void
+	addEventListener(type: 'fetch', listener: (event: ServiceWorkerFetchEvent) => void): void
+}
+
+/**
+ * Configures {@link serveServiceWorker} — the offline cache handler registered inside a Service
+ * Worker script.
+ *
+ * @remarks
+ * - `cache` — the versioned cache name; see {@link ServiceWorkerCacheOptions}.
+ * - `assets` — the URLs precached on `install`, and the fallback list when `source` fails.
+ * - `source` — a JSON array of asset URLs fetched on `install`; entries on another origin are
+ *   dropped, and a failed fetch or a malformed body falls back to `assets`.
+ * - `shell` — the cached page a failed `navigate` request falls back to under `network`.
+ * - `immediate` — if `true`, calls `skipWaiting` on `install` and `clients.claim` on `activate`;
+ *   if `false`, the new worker waits for the browser's own activation. Default: `false`.
+ * - `route` — picks the {@link ServiceWorkerStrategy} for a request; `undefined` selects
+ *   `network` for navigations and `cache` otherwise.
+ * - `target` — the scope listeners attach to. Default: `globalThis`.
+ *
+ * Relative URLs resolve against `target.location.href`.
+ *
+ * @example
+ * ```ts
+ * import type { ServeServiceWorkerOptions } from '@orkestrel/worker/browser'
+ *
+ * const options: ServeServiceWorkerOptions = {
+ * 	cache: { name: 'app', version: '1.0.0' },
+ * 	assets: ['/', '/index.html'],
+ * 	shell: '/index.html',
+ * }
+ * ```
+ */
+export interface ServeServiceWorkerOptions {
+	readonly cache: ServiceWorkerCacheOptions
+	readonly assets?: readonly string[]
+	readonly source?: string | URL
+	readonly shell?: string
+	readonly immediate?: boolean
+	readonly route?: (url: URL, request: Request) => ServiceWorkerStrategy | undefined
+	readonly target?: ServiceWorkerTarget
 }

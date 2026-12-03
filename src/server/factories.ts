@@ -95,13 +95,15 @@ export function createJSONQueueStore<TInput extends ContractShape>(
  * call sites need no explicit type arguments. The boundary is crossed with no `as`: the
  * guards reconstruct `TInput` / `TResult` by validation. An `abort` / `timeout`
  * terminates the in-flight thread (CPU-bound work can't honour a signal) and evicts it; a
- * subsequent job spawns a fresh thread. The worker script's module must call
+ * subsequent job spawns a fresh thread. A positive `grace` first waits that many milliseconds
+ * for the thread to answer the cooperative abort, and a thread that answers in time stays
+ * pooled for the next job. The worker script's module must call
  * `serveWorker`. Returns the plain {@link QueueInterface} — its methods are the Worker's.
  *
  * @typeParam TInput - The work payload each job carries (inferred from `input`)
  * @typeParam TResult - The value a thread resolves for a job (inferred from `result`)
  * @param options - The `script` plus the `input` / `result` guards and optional
- *   `on` / `error` / `workerData` / `concurrency` / `retries` / `timeout` / `store`
+ *   `on` / `error` / `workerData` / `concurrency` / `retries` / `timeout` / `grace` / `store`
  *   (see {@link NodeWorkerOptions})
  * @returns A working {@link QueueInterface} backed by a thread pool
  *

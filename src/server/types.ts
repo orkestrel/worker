@@ -70,6 +70,10 @@ export interface NodeThread {
  * - `retries` — the default extra attempts per job on failure / timeout. Default: 0.
  * - `timeout` — the default per-attempt deadline in milliseconds. Default: no per-attempt
  *   deadline.
+ * - `grace` — the milliseconds an aborted or timed-out job waits for its thread to answer the
+ *   cooperative abort before terminating it. A thread that answers in time stays pooled for the
+ *   next job. It must be a safe integer in `0..2_147_483_647`. Default: `0`, which terminates at
+ *   once.
  * - `store` — durable backing for outstanding jobs (survives a restart; `restore()`
  *   re-runs them).
  * - `on` — the reserved {@link EmitterHooks} key: initial listeners for the worker's
@@ -91,6 +95,7 @@ export interface NodeWorkerOptions<TInput, TResult> {
 	readonly concurrency?: number
 	readonly retries?: number
 	readonly timeout?: number
+	readonly grace?: number
 	readonly store?: QueueStoreInterface<TInput>
 }
 

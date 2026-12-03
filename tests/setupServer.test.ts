@@ -121,6 +121,7 @@ describe('NodeWorkerOptionsProbe', () => {
 				concurrency: 1,
 				retries: 0,
 				timeout: 5_000,
+				grace: 250,
 				store: createMemoryQueueStore(numberShape()),
 			},
 			reads,
@@ -135,6 +136,7 @@ describe('NodeWorkerOptionsProbe', () => {
 		expect(probe.concurrency).toBe(1)
 		expect(probe.retries).toBe(0)
 		expect(probe.timeout).toBe(5_000)
+		expect(probe.grace).toBe(250)
 		expect(probe.store).toBeDefined()
 		expect(reads.calls.map(([property]) => property)).toEqual([
 			'on',
@@ -146,6 +148,7 @@ describe('NodeWorkerOptionsProbe', () => {
 			'concurrency',
 			'retries',
 			'timeout',
+			'grace',
 			'store',
 		])
 	})
@@ -164,6 +167,7 @@ describe('NodeWorkerOptionsProbe', () => {
 				concurrency: 1,
 				retries: 0,
 				timeout: 1,
+				grace: 0,
 				store: createMemoryQueueStore(numberShape()),
 			},
 			reads,
@@ -179,6 +183,7 @@ describe('NodeWorkerOptionsProbe', () => {
 			concurrency: 2,
 			retries: 1,
 			timeout: 2,
+			grace: 1,
 			store: createMemoryQueueStore(numberShape()),
 		})
 

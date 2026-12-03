@@ -8,7 +8,7 @@ import type {
 } from '@orkestrel/queue'
 import type { WebThread, WebWorkerOptions, WebWorkerScript } from './types.js'
 import { createWorker } from '@src/core'
-import { attempt } from '@orkestrel/contract'
+import { attempt, isSafeInteger } from '@orkestrel/contract'
 import { BrowserJob } from './BrowserJob.js'
 import { BrowserThread } from './BrowserThread.js'
 
@@ -46,12 +46,15 @@ export class WebWorker<TInput, TResult> {
 	readonly #concurrency: number | undefined
 	readonly #retries: number | undefined
 	readonly #timeout: number | undefined
+	readonly #grace: number
 	readonly #store: QueueStoreInterface<TInput> | undefined
 
 	/**
 	 * Captures worker pool configuration for building a queued browser Web Worker facade.
 	 *
 	 * @param options - Worker script, guards, optional transfer selector, and queue/pool knobs
+	 * @throws Error Thrown when `options.grace` is defined and is not a safe integer in
+	 *   `0..2_147_483_647`
 	 */
 	constructor(options: WebWorkerOptions<TInput, TResult>) {
 		this.#on = options.on
@@ -64,6 +67,11 @@ export class WebWorker<TInput, TResult> {
 		this.#concurrency = options.concurrency
 		this.#retries = options.retries
 		this.#timeout = options.timeout
+		const grace = options.grace
+		if (grace !== undefined && (!isSafeInteger(grace) || grace < 0 || grace > 2_147_483_647)) {
+			throw new Error('grace must be a safe integer in 0..2147483647 milliseconds')
+		}
+		this.#grace = grace ?? 0
 		this.#store = options.store
 	}
 
@@ -113,6 +121,6 @@ export class WebWorker<TInput, TResult> {
 			return Promise.reject(new Error('input did not satisfy input guard'))
 		}
 		const transfers = this.#transfer === undefined ? [] : this.#transfer(input)
-		return new BrowserJob(thread, input, context, this.#result, transfers).promise
+		return new BrowserJob(thread, input, context, this.#result, transfers, this.#grace).promise
 	}
 }

@@ -8,7 +8,7 @@ import type {
 } from '@orkestrel/queue'
 import type { NodeThread, NodeWorkerOptions } from './types.js'
 import { createWorker } from '@src/core'
-import { attempt } from '@orkestrel/contract'
+import { attempt, isSafeInteger } from '@orkestrel/contract'
 import { Job } from './Job.js'
 import { Thread } from './Thread.js'
 
@@ -29,6 +29,7 @@ export class NodeWorker<TInput, TResult> {
 	readonly #concurrency: number | undefined
 	readonly #retries: number | undefined
 	readonly #timeout: number | undefined
+	readonly #grace: number
 	readonly #store: QueueStoreInterface<TInput> | undefined
 
 	constructor(options: NodeWorkerOptions<TInput, TResult>) {
@@ -41,6 +42,11 @@ export class NodeWorker<TInput, TResult> {
 		this.#concurrency = options.concurrency
 		this.#retries = options.retries
 		this.#timeout = options.timeout
+		const grace = options.grace
+		if (grace !== undefined && (!isSafeInteger(grace) || grace < 0 || grace > 2_147_483_647)) {
+			throw new Error('grace must be a safe integer in 0..2147483647 milliseconds')
+		}
+		this.#grace = grace ?? 0
 		this.#store = options.store
 	}
 
@@ -80,6 +86,6 @@ export class NodeWorker<TInput, TResult> {
 		if (!outcome.value) {
 			return Promise.reject(new Error('input did not satisfy input guard'))
 		}
-		return new Job(thread, input, context, this.#result).promise
+		return new Job(thread, input, context, this.#result, this.#grace).promise
 	}
 }

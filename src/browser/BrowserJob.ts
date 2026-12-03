@@ -14,6 +14,14 @@ import { isWebReply } from './helpers.js'
  * narrowing without type assertions, and terminates + evicts the worker on abort or protocol
  * corruption.
  *
+ * The job moves through `running`, `draining`, and `settled`. With `grace` at `0`, an abort posts
+ * `{ id, command: 'abort' }`, terminates the worker, and rejects at once. With a positive `grace`,
+ * an abort posts the same envelope and enters `draining`: a matching reply within `grace`
+ * milliseconds rejects the job and leaves the worker alive for the next job, while a worker
+ * `error`, a `messageerror`, a malformed reply, or the expired `grace` timer terminates the worker
+ * first. Every abort rejects with the exact `signal.reason`. A signal that is already aborted at
+ * dispatch with a positive `grace` rejects without posting work or terminating the worker.
+ *
  * @typeParam TResult - The guarded reply type resolved by `promise`
  *
  * @example
@@ -34,6 +42,7 @@ export class BrowserJob<TResult> {
 	readonly #context: QueueContext
 	readonly #result: Guard<TResult>
 	readonly #transfer: readonly Transferable[]
+	readonly #grace: number
 	readonly #id = crypto.randomUUID()
 	readonly #promise: Promise<TResult>
 	readonly #fulfill: (value: TResult | PromiseLike<TResult>) => void
@@ -42,7 +51,9 @@ export class BrowserJob<TResult> {
 	readonly #messageErrorHandler: () => void
 	readonly #errorHandler: (event: ErrorEvent) => void
 	readonly #abortHandler: () => void
-	#settled = false
+	readonly #expireHandler: () => void
+	#state: 'running' | 'draining' | 'settled' = 'running'
+	#timer: ReturnType<typeof setTimeout> | undefined
 
 	/**
 	 * Dispatches a single correlated job onto a leased `WebThread`.
@@ -52,6 +63,8 @@ export class BrowserJob<TResult> {
 	 * @param context - The queue execution context carrying job `id` and attempt `signal`
 	 * @param result - The runtime type guard narrowing the reply payload
 	 * @param transfer - Optional transferable handles passed zero-copy in `postMessage`
+	 * @param grace - The milliseconds an aborted job waits for the worker's reply before
+	 *   terminating it. Default: `0`, which terminates at once.
 	 */
 	constructor(
 		thread: WebThread,
@@ -59,6 +72,7 @@ export class BrowserJob<TResult> {
 		context: QueueContext,
 		result: Guard<TResult>,
 		transfer: readonly Transferable[] = [],
+		grace = 0,
 	) {
 		this.#thread = thread
 		this.#worker = thread.worker
@@ -66,6 +80,7 @@ export class BrowserJob<TResult> {
 		this.#context = context
 		this.#result = result
 		this.#transfer = transfer
+		this.#grace = grace
 		const settlement = Promise.withResolvers<TResult>()
 		this.#promise = settlement.promise
 		this.#fulfill = settlement.resolve
@@ -74,6 +89,7 @@ export class BrowserJob<TResult> {
 		this.#messageErrorHandler = this.#messageError.bind(this)
 		this.#errorHandler = this.#error.bind(this)
 		this.#abortHandler = this.#abort.bind(this)
+		this.#expireHandler = this.#expire.bind(this)
 		this.#start()
 	}
 
@@ -91,7 +107,8 @@ export class BrowserJob<TResult> {
 		this.#worker.addEventListener('messageerror', this.#messageErrorHandler)
 		this.#worker.addEventListener('error', this.#errorHandler)
 		if (this.#context.signal.aborted) {
-			this.#abort()
+			if (this.#grace > 0) this.#fail(this.#context.signal.reason)
+			else this.#abort()
 			return
 		}
 		this.#context.signal.addEventListener('abort', this.#abortHandler, { once: true })
@@ -117,7 +134,11 @@ export class BrowserJob<TResult> {
 		if (value.id !== this.#id) return
 		if (!isWebReply(value, this.#id)) {
 			this.#evict()
-			this.#fail(new Error('malformed reply envelope from web worker'))
+			this.#fail(this.#cause(new Error('malformed reply envelope from web worker')))
+			return
+		}
+		if (this.#state === 'draining') {
+			this.#fail(this.#context.signal.reason)
 			return
 		}
 		if (!value.ok) {
@@ -135,19 +156,23 @@ export class BrowserJob<TResult> {
 
 	#messageError(): void {
 		this.#evict()
-		this.#fail(new Error('web worker reply deserialization failed'))
+		this.#fail(this.#cause(new Error('web worker reply deserialization failed')))
 	}
 
 	#error(event: ErrorEvent): void {
 		this.#evict()
 		const detail = event.message === '' ? 'web worker error' : event.message
-		this.#fail(event.error instanceof Error ? event.error : new Error(detail))
+		this.#fail(this.#cause(event.error instanceof Error ? event.error : new Error(detail)))
 	}
 
 	#abort(): void {
-		if (this.#settled) return
+		if (this.#state !== 'running') return
+		if (this.#grace > 0) {
+			this.#drain()
+			return
+		}
 		this.#cleanup()
-		this.#settled = true
+		this.#state = 'settled'
 		try {
 			this.#worker.postMessage({ id: this.#id, command: 'abort' })
 		} catch {
@@ -155,6 +180,31 @@ export class BrowserJob<TResult> {
 		}
 		this.#evict()
 		this.#reject(this.#context.signal.reason)
+	}
+
+	// Posts the cooperative abort and waits up to `grace` for the worker's matching reply.
+	#drain(): void {
+		this.#context.signal.removeEventListener('abort', this.#abortHandler)
+		try {
+			this.#worker.postMessage({ id: this.#id, command: 'abort' })
+		} catch {
+			this.#evict()
+			this.#fail(this.#context.signal.reason)
+			return
+		}
+		this.#state = 'draining'
+		this.#timer = setTimeout(this.#expireHandler, this.#grace)
+	}
+
+	#expire(): void {
+		if (this.#state !== 'draining') return
+		this.#evict()
+		this.#fail(this.#context.signal.reason)
+	}
+
+	// While draining, every terminal path reports the abort reason rather than its own cause.
+	#cause(error: unknown): unknown {
+		return this.#state === 'draining' ? this.#context.signal.reason : error
 	}
 
 	#evict(): void {
@@ -166,20 +216,21 @@ export class BrowserJob<TResult> {
 	}
 
 	#succeed(value: TResult): void {
-		if (this.#settled) return
-		this.#settled = true
+		if (this.#state !== 'running') return
+		this.#state = 'settled'
 		this.#cleanup()
 		this.#fulfill(value)
 	}
 
 	#fail(reason: unknown): void {
-		if (this.#settled) return
+		if (this.#state === 'settled') return
 		this.#cleanup()
-		this.#settled = true
+		this.#state = 'settled'
 		this.#reject(reason)
 	}
 
 	#cleanup(): void {
+		clearTimeout(this.#timer)
 		this.#worker.removeEventListener('message', this.#messageHandler)
 		this.#worker.removeEventListener('messageerror', this.#messageErrorHandler)
 		this.#worker.removeEventListener('error', this.#errorHandler)

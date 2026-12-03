@@ -621,6 +621,200 @@ describe('server helpers', () => {
 		})
 	})
 
+	// The `grace` state × event matrix for one `Job`: `running` → abort → `draining`, then a
+	// matching reply (keep the thread), a thread `exit` (terminate), or the expired timer
+	// (terminate) settles it. `graceful.ts` answers its abort at once; `identify.ts` spins and
+	// cannot read the abort until its loop ends.
+	describe('job cooperative abort grace', () => {
+		it('rejects with the exact reason and keeps the thread alive when it answers within grace', async () => {
+			const thread = await createThread(buildFixtureURL('graceful.ts'))
+			try {
+				const controller = new AbortController()
+				const reason = Object.freeze({ command: 'stop' })
+				const pending = new Job(
+					thread,
+					60_000,
+					{ id: 'grace-reply', signal: controller.signal },
+					isNumber,
+					5_000,
+				).promise
+				controller.abort(reason)
+				await expect(pending).rejects.toBe(reason)
+				expect(thread.alive).toBe(true)
+				const next = new Job(
+					thread,
+					0,
+					{ id: 'grace-next', signal: new AbortController().signal },
+					isNumber,
+					5_000,
+				).promise
+				await expect(next).resolves.toBe(thread.worker.threadId)
+			} finally {
+				await thread.worker.terminate()
+			}
+		})
+
+		it('terminates the thread with the exact reason when grace expires before a reply', async () => {
+			const thread = await createThread(buildFixtureURL('identify.ts'))
+			try {
+				const controller = new AbortController()
+				const started = performance.now()
+				const pending = new Job(
+					thread,
+					3_000,
+					{ id: 'grace-expire', signal: controller.signal },
+					isNumber,
+					50,
+				).promise
+				controller.abort('expired')
+				await expect(pending).rejects.toBe('expired')
+				expect(performance.now() - started).toBeLessThan(2_000)
+				expect(thread.alive).toBe(false)
+			} finally {
+				await thread.worker.terminate()
+			}
+		})
+
+		it('terminates the thread with the exact reason when it exits while draining', async () => {
+			const thread = await createThread(buildFixtureURL('graceful.ts'))
+			try {
+				const controller = new AbortController()
+				const pending = new Job(
+					thread,
+					-60_000,
+					{ id: 'grace-exit', signal: controller.signal },
+					isNumber,
+					30_000,
+				).promise
+				controller.abort('exited')
+				await expect(pending).rejects.toBe('exited')
+				expect(thread.alive).toBe(false)
+			} finally {
+				await thread.worker.terminate()
+			}
+		})
+
+		it('terminates a cooperative thread at once when grace is zero', async () => {
+			const thread = await createThread(buildFixtureURL('graceful.ts'))
+			try {
+				const controller = new AbortController()
+				const pending = new Job(
+					thread,
+					60_000,
+					{ id: 'grace-zero', signal: controller.signal },
+					isNumber,
+				).promise
+				controller.abort('immediate')
+				await expect(pending).rejects.toBe('immediate')
+				expect(thread.alive).toBe(false)
+			} finally {
+				await thread.worker.terminate()
+			}
+		})
+
+		it('rejects an already-aborted dispatch without posting work or terminating the thread', async () => {
+			const thread = await createThread(buildFixtureURL('graceful.ts'))
+			try {
+				const pending = new Job(
+					thread,
+					60_000,
+					{ id: 'grace-preflight', signal: AbortSignal.abort('preflight') },
+					isNumber,
+					5_000,
+				).promise
+				await expect(pending).rejects.toBe('preflight')
+				expect(thread.alive).toBe(true)
+				const next = new Job(
+					thread,
+					0,
+					{ id: 'grace-after-preflight', signal: new AbortController().signal },
+					isNumber,
+				).promise
+				await expect(next).resolves.toBe(thread.worker.threadId)
+			} finally {
+				await thread.worker.terminate()
+			}
+		})
+	})
+
+	describe('createNodeWorker — cooperative abort grace', () => {
+		it('serves the next job on the same thread after a signal abort answered within grace', async () => {
+			const worker = trackNodeWorker(
+				teardown,
+				createNodeWorker({
+					script: buildFixtureURL('graceful.ts'),
+					input: isNumber,
+					result: isNumber,
+					concurrency: 1,
+					grace: 5_000,
+				}),
+			)
+			const leased = await worker.enqueue(0)
+			const controller = new AbortController()
+			const aborted = worker.enqueue(60_000, { signal: controller.signal })
+			await waitForCondition('the long job is in flight', () => worker.active === 1, {
+				budget: 5_000,
+			})
+			controller.abort(new Error('cancelled'))
+			await expect(aborted).rejects.toBeDefined()
+			await expect(worker.enqueue(0)).resolves.toBe(leased)
+		})
+
+		it('serves the next job on the same thread after a timeout answered within grace', async () => {
+			const worker = trackNodeWorker(
+				teardown,
+				createNodeWorker({
+					script: buildFixtureURL('graceful.ts'),
+					input: isNumber,
+					result: isNumber,
+					concurrency: 1,
+					grace: 5_000,
+				}),
+			)
+			const leased = await worker.enqueue(0)
+			await expect(worker.enqueue(60_000, { timeout: 50 })).rejects.toBeDefined()
+			await expect(worker.enqueue(0)).resolves.toBe(leased)
+		})
+
+		it('serves the next job on a fresh thread after grace expires on an uncooperative thread', async () => {
+			const worker = trackNodeWorker(
+				teardown,
+				createNodeWorker({
+					script: buildFixtureURL('identify.ts'),
+					input: isNumber,
+					result: isNumber,
+					concurrency: 1,
+					grace: 50,
+				}),
+			)
+			const leased = await worker.enqueue(0)
+			const controller = new AbortController()
+			const aborted = worker.enqueue(3_000, { signal: controller.signal })
+			await waitForCondition('the long job is in flight', () => worker.active === 1, {
+				budget: 5_000,
+			})
+			controller.abort()
+			await expect(aborted).rejects.toBeDefined()
+			const replacement = await worker.enqueue(0, { timeout: 5_000 })
+			expect(replacement).toBeGreaterThan(0)
+			expect(replacement).not.toBe(leased)
+		})
+
+		it.for([-1, 1.5, Number.NaN, 2_147_483_648])(
+			'refuses a grace of %s at construction',
+			(grace) => {
+				expect(() =>
+					createNodeWorker({
+						script: buildFixtureURL('double.ts'),
+						input: isNumber,
+						result: isNumber,
+						grace,
+					}),
+				).toThrow('grace must be a safe integer in 0..2147483647 milliseconds')
+			},
+		)
+	})
+
 	describe('consumer-supplied NodeThread liveness', () => {
 		it('rejects the aborted job and terminates the supplied worker, leaving `alive` untouched', async () => {
 			// A foreign `NodeThread`: a real `ThreadWorker` this package did not produce, wrapped in a

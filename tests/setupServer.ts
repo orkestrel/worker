@@ -106,6 +106,11 @@ export class NodeWorkerOptionsProbe<TInput, TResult> implements NodeWorkerOption
 		return this.#values.timeout
 	}
 
+	get grace(): Required<NodeWorkerOptions<TInput, TResult>>['grace'] {
+		this.#reads.handler('grace')
+		return this.#values.grace
+	}
+
 	get store(): Required<NodeWorkerOptions<TInput, TResult>>['store'] {
 		this.#reads.handler('store')
 		return this.#values.store

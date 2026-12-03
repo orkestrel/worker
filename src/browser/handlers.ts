@@ -1,6 +1,26 @@
-import type { ServeWebWorkerOptions } from './types.js'
-import { attempt } from '@orkestrel/contract'
-import { isWebWorkerPort } from './helpers.js'
+import type {
+	ServeServiceWorkerOptions,
+	ServeWebWorkerOptions,
+	ServiceWorkerFetchEvent,
+	ServiceWorkerStrategy,
+} from './types.js'
+import {
+	arrayOf,
+	attempt,
+	isBoolean,
+	isFunction,
+	isNonEmptyString,
+	isRecord,
+	isString,
+} from '@orkestrel/contract'
+import {
+	collectServiceWorkerAssets,
+	isServiceWorkerTarget,
+	isWebWorkerPort,
+	matchesServiceWorkerBypass,
+	matchesStorableResponse,
+	resolveServiceWorkerStrategy,
+} from './helpers.js'
 
 /**
  * Registers the browser worker-side run and abort protocol on a module Web Worker scope or port.
@@ -92,5 +112,192 @@ export function serveWebWorker<TInput, TResult>(
 					// Ignore secondary transfer failures cleanly.
 				}
 			})
+	})
+}
+
+/**
+ * Answers one Service Worker `fetch` event from the versioned cache and the network under a
+ * strategy.
+ *
+ * @remarks
+ * - `cache` — returns the cached match; on a miss, fetches and stores.
+ * - `network` — fetches and stores; when the fetch rejects, returns the cached match, then the
+ *   cached `shell` for a `navigate` request, then `Response.error()`.
+ * - `revalidate` — returns the cached match and refreshes it under `event.waitUntil`; a miss
+ *   behaves as `network`.
+ * - `bypass` — returns the plain `fetch(event.request)`.
+ *
+ * A store writes a clone of the network response under `event.waitUntil` only when
+ * {@link matchesStorableResponse} admits it, so the page receives the response as the network sent
+ * it, headers included. A failed store is ignored. Matches read only the cache named `cache`.
+ *
+ * @param event - The `fetch` event to answer
+ * @param strategy - The strategy to apply
+ * @param cache - The Cache Storage key to read and write
+ * @param shell - The absolute URL of the cached navigation fallback page
+ * @returns A promise resolving the response for `event.respondWith`
+ *
+ * @example
+ * ```ts
+ * import { respondServiceWorker } from '@orkestrel/worker/browser'
+ *
+ * const event = {
+ * 	request: new Request('/index.html'),
+ * 	respondWith: (response: Response | Promise<Response>) => void response,
+ * 	waitUntil: (promise: Promise<unknown>) => void promise,
+ * }
+ * const response = await respondServiceWorker(event, 'network', 'app-1.0.0')
+ * console.log(response.status) // 200 while online
+ * ```
+ */
+export async function respondServiceWorker(
+	event: ServiceWorkerFetchEvent,
+	strategy: ServiceWorkerStrategy,
+	cache: string,
+	shell?: string,
+): Promise<Response> {
+	const request = event.request
+	if (strategy === 'bypass') return fetch(request)
+	const storage = await caches.open(cache)
+	const hit = strategy === 'network' ? undefined : await storage.match(request)
+	if (hit !== undefined && strategy === 'cache') return hit
+	const network = fetch(request).then((response) => {
+		if (matchesStorableResponse(response)) {
+			event.waitUntil(storage.put(request, response.clone()).catch(() => undefined))
+		}
+		return response
+	})
+	if (hit !== undefined) {
+		event.waitUntil(
+			network.then(
+				() => undefined,
+				() => undefined,
+			),
+		)
+		return hit
+	}
+	if (strategy === 'cache') return network
+	return network.catch(() =>
+		storage
+			.match(request)
+			.then(
+				(cached) =>
+					cached ??
+					(shell !== undefined && request.mode === 'navigate'
+						? storage.match(shell).then((page) => page ?? Response.error())
+						: Response.error()),
+			),
+	)
+}
+
+/**
+ * Registers the offline cache lifecycle and fetch strategies on a Service Worker scope.
+ *
+ * @remarks
+ * Validates `options` first and throws an `Error` for an empty `cache.name` or `cache.version`, a
+ * non-string `assets` entry, a `source` that is neither a string nor a `URL`, a non-string
+ * `shell`, a non-boolean `immediate`, or a non-function `route`. It then reads `options.target`
+ * or `globalThis` and returns without registering anything when that scope is not a
+ * {@link ServiceWorkerTarget}, so a page or a Dedicated Worker can import the module safely.
+ *
+ * - `install` precaches the {@link collectServiceWorkerAssets} result into `${name}-${version}`
+ *   with `cache: 'reload'` requests, then calls `skipWaiting` when `immediate` is `true`.
+ * - `activate` deletes every other cache whose key starts with `${name}-`, then calls
+ *   `clients.claim` when `immediate` is `true`.
+ * - `fetch` leaves a request that {@link matchesServiceWorkerBypass} admits, or whose
+ *   {@link resolveServiceWorkerStrategy} result is `bypass`, to the browser, and answers every
+ *   other request through {@link respondServiceWorker}.
+ *
+ * @param options - The versioned cache, asset list or source, shell, activation switch, route,
+ *   and optional target scope (see {@link ServeServiceWorkerOptions})
+ *
+ * @example
+ * ```ts
+ * // sw.ts — a Service Worker script
+ * import { serveServiceWorker } from '@orkestrel/worker/browser'
+ *
+ * serveServiceWorker({
+ * 	cache: { name: 'app', version: '1.0.0' },
+ * 	source: '/sw-assets.json',
+ * 	assets: ['/', '/index.html'],
+ * 	shell: '/index.html',
+ * 	immediate: true,
+ * })
+ * ```
+ */
+export function serveServiceWorker(options: ServeServiceWorkerOptions): void {
+	const cache: unknown = options.cache
+	const name: unknown = isRecord(cache) ? cache.name : undefined
+	const version: unknown = isRecord(cache) ? cache.version : undefined
+	const assets: unknown = options.assets
+	const source: unknown = options.source
+	const shell: unknown = options.shell
+	const immediate: unknown = options.immediate
+	const route = options.route
+	const candidate: unknown = options.target ?? globalThis
+	if (!isNonEmptyString(name) || !isNonEmptyString(version)) {
+		throw new Error('serveServiceWorker requires cache.name and cache.version as non-empty strings')
+	}
+	if (assets !== undefined && !arrayOf(isString)(assets)) {
+		throw new Error('serveServiceWorker requires assets as an array of strings')
+	}
+	if (source !== undefined && !isString(source) && !(source instanceof URL)) {
+		throw new Error('serveServiceWorker requires source as a string or a URL')
+	}
+	if (shell !== undefined && !isString(shell)) {
+		throw new Error('serveServiceWorker requires shell as a string')
+	}
+	if (immediate !== undefined && !isBoolean(immediate)) {
+		throw new Error('serveServiceWorker requires immediate as a boolean')
+	}
+	if (route !== undefined && !isFunction(route)) {
+		throw new Error('serveServiceWorker requires route as a function')
+	}
+	if (!isServiceWorkerTarget(candidate)) return
+	const target = candidate
+	const key = `${name}-${version}`
+	const prefix = `${name}-`
+	const list = assets ?? []
+	const manifest = source === undefined ? undefined : new URL(source, target.location.href).href
+	const page = shell === undefined ? undefined : new URL(shell, target.location.href).href
+	const eager = immediate === true
+
+	target.addEventListener('install', (event) => {
+		event.waitUntil(
+			collectServiceWorkerAssets(target.location, list, manifest)
+				.then((urls) =>
+					caches
+						.open(key)
+						.then((storage) =>
+							storage.addAll(
+								[...new Set(urls.map((url) => new URL(url, target.location.href).href))].map(
+									(href) => new Request(href, { cache: 'reload' }),
+								),
+							),
+						),
+				)
+				.then(() => (eager ? target.skipWaiting() : undefined)),
+		)
+	})
+	target.addEventListener('activate', (event) => {
+		event.waitUntil(
+			caches
+				.keys()
+				.then((keys) =>
+					Promise.all(
+						keys
+							.filter((entry) => entry.startsWith(prefix) && entry !== key)
+							.map((entry) => caches.delete(entry)),
+					),
+				)
+				.then(() => (eager ? target.clients.claim() : undefined)),
+		)
+	})
+	target.addEventListener('fetch', (event) => {
+		const request = event.request
+		if (matchesServiceWorkerBypass(request, target.location, manifest)) return
+		const strategy = resolveServiceWorkerStrategy(request, route)
+		if (strategy === 'bypass') return
+		event.respondWith(respondServiceWorker(event, strategy, key, page))
 	})
 }
