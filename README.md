@@ -26,8 +26,8 @@ npm install @orkestrel/worker
 
 The package runs under these conditions:
 
-- Node.js >= 22.12.0
-- ESM and CommonJS builds ship for both the core and server entry points
+- Node.js >= 22.18.0
+- ESM and CommonJS builds ship for the core (`.`) and server (`./server`) entry points; an ESM build ships for the browser (`./browser`) entry point
 
 ## Usage
 
@@ -65,15 +65,16 @@ await worker.destroy()
 
 ## Guide
 
-For the full surface — the `Worker` facade, `createNodeWorker` / `serveWorker`,
-the durable `createJSONQueueStore`, the observable `emitter`, and usage
-patterns — see [`guides/worker.md`](guides/worker.md).
+For the full surface — the `Worker` facade, `createWebWorker` / `serveWebWorker` /
+`registerServiceWorker` (`@orkestrel/worker/browser`), `createNodeWorker` / `serveWorker`
+(`@orkestrel/worker/server`), the durable `createJSONQueueStore`, the observable `emitter`, and
+usage patterns — see [`guides/worker.md`](guides/worker.md).
 
 ## Package
 
 Published with the entry points the `exports` field in `package.json` names:
-the environment-agnostic core (`.`) and the Node-only server surface
-(`./server`).
+the environment-agnostic core (`.`), the browser entry point (`./browser`), and the Node-only server
+surface (`./server`).
 
 ## License
 

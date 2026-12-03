@@ -1,6 +1,6 @@
 {
 	"name": "@orkestrel/worker",
-	"version": "0.0.27",
+	"version": "0.0.28",
 	"description": "A typed, resource-backed job worker for the @orkestrel line — a Queue paired with a Pool over an execution seam, plus a node:worker_threads server surface for CPU-parallel jobs. Part of the @orkestrel line.",
 	"keywords": [
 		"async",
@@ -111,7 +111,7 @@
 		"@vitest/browser-playwright": "^5.1.2",
 		"oxfmt": "^0.81.0",
 		"oxlint": "^1.96.0",
-		"playwright": "^1.65.1",
+		"playwright": "^1.65.2",
 		"typescript": "^7.0.2",
 		"vite": "^8.4.1",
 		"vitest": "^5.1.2"
