@@ -94,19 +94,19 @@
 		"test:setup:browser": "vitest run --config vite.config.ts --no-cache --project setup:browser"
 	},
 	"dependencies": {
-		"@orkestrel/contract": "^0.0.28",
-		"@orkestrel/database": "^0.0.30",
-		"@orkestrel/emitter": "^0.0.20",
-		"@orkestrel/pool": "^0.0.25",
-		"@orkestrel/queue": "^0.0.27"
+		"@orkestrel/contract": "^0.0.29",
+		"@orkestrel/database": "^0.0.31",
+		"@orkestrel/emitter": "^0.0.21",
+		"@orkestrel/pool": "^0.0.26",
+		"@orkestrel/queue": "^0.0.28"
 	},
 	"devDependencies": {
 		"@microsoft/api-extractor": "^7.60.2",
 		"@orkestrel/browser": "^0.0.38",
-		"@orkestrel/guide": "^0.0.36",
+		"@orkestrel/guide": "^0.0.37",
 		"@orkestrel/probe": "^0.0.34",
-		"@orkestrel/scaffold": "^0.0.154",
-		"@orkestrel/test": "^0.0.54",
+		"@orkestrel/scaffold": "^0.0.155",
+		"@orkestrel/test": "^0.0.55",
 		"@types/node": "^26.6.11",
 		"@vitest/browser-playwright": "^5.1.2",
 		"oxfmt": "^0.81.0",
