@@ -13,7 +13,7 @@ import {
 	recordOf,
 	stringShape,
 } from '@orkestrel/contract'
-import { createMemoryQueueStore } from '@orkestrel/queue'
+import { createInMemoryQueueStore } from '@orkestrel/queue'
 import { createJSONQueueStore, createNodeWorker, createThread } from '@src/server'
 import { createRecorder, createTeardown, waitForCondition } from '@orkestrel/test'
 import {
@@ -196,7 +196,7 @@ describe('server factories', () => {
 					retries: 0,
 					timeout: 5_000,
 					grace: 0,
-					store: createMemoryQueueStore(numberShape()),
+					store: createInMemoryQueueStore(numberShape()),
 				},
 				reads,
 			)
@@ -226,7 +226,7 @@ describe('server factories', () => {
 					retries: 1,
 					timeout: 1,
 					grace: -1,
-					store: createMemoryQueueStore(numberShape()),
+					store: createInMemoryQueueStore(numberShape()),
 				})
 
 				await expect(worker.enqueue(1)).resolves.toEqual(payload)

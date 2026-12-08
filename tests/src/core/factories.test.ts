@@ -5,7 +5,7 @@ import { createRecorder } from '@orkestrel/test'
 
 // src/core/factories.ts — createWorker wires up a working, typed interface end to end
 // with real implementations. createQueue / createPool / createDatabaseQueueStore /
-// createMemoryQueueStore are @orkestrel/queue and @orkestrel/pool factories, covered by
+// createInMemoryQueueStore are @orkestrel/queue and @orkestrel/pool factories, covered by
 // their own packages' tests.
 
 describe('createWorker', () => {

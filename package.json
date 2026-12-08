@@ -1,6 +1,6 @@
 {
 	"name": "@orkestrel/worker",
-	"version": "0.0.31",
+	"version": "0.0.32",
 	"description": "A typed, resource-backed job worker for the @orkestrel line — a Queue paired with a Pool over an execution seam, plus a node:worker_threads server surface for CPU-parallel jobs. Part of the @orkestrel line.",
 	"keywords": [
 		"async",
@@ -95,10 +95,10 @@
 	},
 	"dependencies": {
 		"@orkestrel/contract": "^0.0.29",
-		"@orkestrel/database": "^0.0.32",
+		"@orkestrel/database": "^0.0.33",
 		"@orkestrel/emitter": "^0.0.21",
 		"@orkestrel/pool": "^0.0.26",
-		"@orkestrel/queue": "^0.0.29"
+		"@orkestrel/queue": "^0.0.30"
 	},
 	"devDependencies": {
 		"@microsoft/api-extractor": "^7.60.2",

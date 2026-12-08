@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { isBoolean, isNumber, isRecord, isString, numberShape, unionOf } from '@orkestrel/contract'
-import { MemoryQueueStore } from '@orkestrel/queue'
+import { InMemoryQueueStore } from '@orkestrel/queue'
 import { fileURLToPath } from 'node:url'
 import { createNodeWorker, createThread, Job, isReply } from '@src/server'
 import { createTeardown, waitForCondition } from '@orkestrel/test'
@@ -136,8 +136,8 @@ describe('server helpers', () => {
 			})
 		})
 
-		it('exposes a restored MemoryQueueStore id to the worker handler', async () => {
-			const store = new MemoryQueueStore(numberShape())
+		it('exposes a restored InMemoryQueueStore id to the worker handler', async () => {
+			const store = new InMemoryQueueStore(numberShape())
 			await store.save({ id: 'stable-restore', input: 1, attempts: 0 })
 			const worker = trackNodeWorker(
 				teardown,

@@ -6,7 +6,7 @@ import type { WorkerEvent, WorkerPoolOptions } from '../../setup.js'
 import { afterEach, describe, expect, expectTypeOf, it } from 'vitest'
 import { attempt, stringShape } from '@orkestrel/contract'
 import { isPoolError } from '@orkestrel/pool'
-import { createMemoryQueueStore, isQueueError } from '@orkestrel/queue'
+import { createInMemoryQueueStore, isQueueError } from '@orkestrel/queue'
 import { Worker } from '@src/core'
 import {
 	createRecorder,
@@ -1040,7 +1040,7 @@ describe('Worker', () => {
 
 	describe('durability passthrough + restore', () => {
 		it('persists a job through its store and re-runs it on restore (delegated to the queue)', async () => {
-			const store = createMemoryQueueStore(stringShape())
+			const store = createInMemoryQueueStore(stringShape())
 
 			// Worker A: persist a job but never run it — paused, so its parked workers leave the
 			// row in the shared store for a later worker to restore.

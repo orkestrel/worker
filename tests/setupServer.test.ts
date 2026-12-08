@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { Worker as ThreadWorker } from 'node:worker_threads'
-import { createMemoryQueueStore } from '@orkestrel/queue'
+import { createInMemoryQueueStore } from '@orkestrel/queue'
 import { isNumber, numberShape } from '@orkestrel/contract'
 import { createRecorder, createTeardown } from '@orkestrel/test'
 import {
@@ -122,7 +122,7 @@ describe('NodeWorkerOptionsProbe', () => {
 				retries: 0,
 				timeout: 5_000,
 				grace: 250,
-				store: createMemoryQueueStore(numberShape()),
+				store: createInMemoryQueueStore(numberShape()),
 			},
 			reads,
 		)
@@ -168,7 +168,7 @@ describe('NodeWorkerOptionsProbe', () => {
 				retries: 0,
 				timeout: 1,
 				grace: 0,
-				store: createMemoryQueueStore(numberShape()),
+				store: createInMemoryQueueStore(numberShape()),
 			},
 			reads,
 		)
@@ -184,7 +184,7 @@ describe('NodeWorkerOptionsProbe', () => {
 			retries: 1,
 			timeout: 2,
 			grace: 1,
-			store: createMemoryQueueStore(numberShape()),
+			store: createInMemoryQueueStore(numberShape()),
 		})
 
 		expect(probe.script).toBe(laterScript)

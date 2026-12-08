@@ -731,7 +731,7 @@ These tests pin the behaviour this guide documents:
   batch over a small pool; the concurrency cap and the live-thread cap + idle reuse; a
   throwing handler rejecting with its error, and re-running under `retries`; explicit enqueue
   ids reaching the thread handler, retry attempts retaining one stable job id while using fresh
-  correlation ids, and a real pre-populated `MemoryQueueStore` restore retaining its stored id; a
+  correlation ids, and a real pre-populated `InMemoryQueueStore` restore retaining its stored id; a
   per-attempt `timeout` rejecting and terminating the uncooperative thread, with a later
   job served on a fresh thread; a direct in-flight abort preserving the caller's exact
   reason object; a code-1 crash rejecting with the exact latched `NodeThread.death` and
