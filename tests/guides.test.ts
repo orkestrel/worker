@@ -21,18 +21,15 @@ const MODULES = Object.freeze({
 	'@src/browser': 'src/browser',
 	'@src/server': 'src/server',
 	[`${PACKAGE_NAME}/browser`]: 'src/browser',
+	[`${PACKAGE_NAME}/server`]: 'src/server',
 })
 /**
  * Declarations deliberately kept out of the barrel, as `computeSymbolKey` strings.
  *
- * The coding-law gate requires every matching implementation class declaration to
- * carry `export`, while `NodeWorker` and `Thread` are intentionally absent from
- * `src/server/index.ts` — internal orchestration classes behind the documented
- * `createNodeWorker` / `createThread` surface, not package exports. Naming them here
- * is what makes that intentional rather than forgotten — and the assertion that follows
- * it fails when a name here stops being stranded, so the list cannot rot.
+ * Every class the package declares is a barrel export, so the list is empty; the assertion that
+ * follows it fails when a name added here is not stranded, so the list cannot rot.
  */
-const INTERNAL: readonly string[] = Object.freeze(['class NodeWorker', 'class Thread'])
+const INTERNAL: readonly string[] = Object.freeze([])
 
 await new GuideCommand({
 	root: new URL('../', import.meta.url),
@@ -55,8 +52,8 @@ await new GuideCommand({
 		resolveLink,
 	} = await import('@orkestrel/guide')
 	const { requireValue, waitForCondition } = await import('@orkestrel/test')
-	const { createWorker } = await import('@src/core')
-	const { createJSONQueueStore, createNodeWorker, createThread, Job, isReply } =
+	const { createWorker, isJobContext } = await import('@src/core')
+	const { createJSONQueueStore, createNodeWorker, createThread, isReply, Job, NodeWorker } =
 		await import('@src/server')
 	const { buildFixtureURL, tempDatabasePath } = await import('./setupServer.js')
 	const { describe, expect, it } = await import('vitest')
@@ -94,17 +91,15 @@ await new GuideCommand({
 		expect(report.pitch).toEqual([])
 	})
 
-	it('keeps internal orchestration classes out of the public server barrel', () => {
-		const barrel = requireValue(files['src/server/index.ts'], 'Missing file: src/server/index.ts')
-		const names = ['NodeWorker', 'Thread']
-		expect(names.every((name) => !barrel.includes(`./${name}.js`))).toBe(true)
-	})
-
 	describe.for(rows.map((row) => [row.entry.concept, row] as const))(
 		'%s',
 		([, { entry, guide, source }]) => {
 			it('uses only listed fence languages', () => {
 				expect(report.fences.filter((finding) => finding.spec === entry.spec)).toEqual([])
+			})
+
+			it('reports no declaration drift between the guide and the source', () => {
+				expect(report.declarations.filter((finding) => finding.spec === entry.spec)).toEqual([])
 			})
 
 			it('extracts a non-empty documented surface', () => {
@@ -235,14 +230,25 @@ await new GuideCommand({
 	// and run against the real exports — a fence whose comment stops matching what the code
 	// returns reddens one of these. Change a fence, change its transcription.
 	describe('worker.md fences return the values they claim', () => {
+		it('narrows a queue context in the Validators fence', () => {
+			const context = { id: 'job-1', signal: new AbortController().signal }
+			expect(isJobContext(context)).toBe(true)
+			expect(isJobContext({ id: 'job-1' })).toBe(false)
+		})
+
 		it('drives one thread by hand and filters its replies in the Threads fence', async () => {
-			const thread = await createThread(buildFixtureURL('double.ts'))
+			const thread = await createThread(buildFixtureURL('double.ts'), {
+				workerData: { scale: 2 },
+			})
 			const controller = new AbortController()
 			try {
-				const job = new Job(thread, 21, { id: 'job-1', signal: controller.signal }, isNumber)
+				const context = { id: 'job-1', signal: controller.signal }
+				const job = new Job(thread, { input: 21, context, result: isNumber, grace: 250 })
 				expect(await job.promise).toBe(42)
 				expect(isReply({ id: 'reply-1', ok: true, value: 42 }, 'reply-1')).toBe(true)
 				expect(isReply({ id: 'reply-1', ok: true, value: 42 }, 'other')).toBe(false)
+				thread.evict()
+				expect(thread.alive).toBe(false)
 			} finally {
 				await thread.worker.terminate()
 			}
@@ -260,6 +266,21 @@ await new GuideCommand({
 				await expect(worker.enqueue(21)).resolves.toBe(42)
 			} finally {
 				await worker.destroy()
+			}
+		})
+
+		it('builds a queue from the NodeWorker entity and doubles 21 in its fence', async () => {
+			const entity = new NodeWorker({
+				script: buildFixtureURL('double.ts'),
+				input: isNumber,
+				result: isNumber,
+				grace: 250,
+			})
+			const queue = entity.build()
+			try {
+				await expect(queue.enqueue(21)).resolves.toBe(42)
+			} finally {
+				await queue.destroy()
 			}
 		})
 

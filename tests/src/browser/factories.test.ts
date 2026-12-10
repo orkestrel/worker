@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { isNumber, isString } from '@orkestrel/contract'
-import { createRecorder, createTeardown, waitForCondition } from '@orkestrel/test'
-import { createBrowserThread, createWebWorker, BrowserJob } from '@src/browser'
+import { ContractError, isNumber, isString } from '@orkestrel/contract'
+import { createRecorder, createTeardown, waitForCondition, waitForDelay } from '@orkestrel/test'
+import {
+	BrowserJob,
+	BrowserThread,
+	createBrowserThread,
+	createWebWorker,
+	WebWorker,
+} from '@src/browser'
 import {
 	buildBrowserFixtureURL,
 	isArrayBufferPayload,
@@ -130,12 +136,11 @@ describe('browser factories', () => {
 			teardown.add(() => thread.worker.terminate())
 
 			const stringController = new AbortController()
-			const stringJob = new BrowserJob(
-				thread,
-				5_000,
-				{ id: 'abort-string', signal: stringController.signal },
-				isNumber,
-			).promise
+			const stringJob = new BrowserJob(thread, {
+				input: 5_000,
+				context: { id: 'abort-string', signal: stringController.signal },
+				result: isNumber,
+			}).promise
 			stringController.abort('custom-reason')
 			await expect(stringJob).rejects.toBe('custom-reason')
 
@@ -144,12 +149,11 @@ describe('browser factories', () => {
 
 			const objectReason = Object.freeze({ code: 'STOP' })
 			const objectController = new AbortController()
-			const objectJob = new BrowserJob(
-				thread2,
-				5_000,
-				{ id: 'abort-object', signal: objectController.signal },
-				isNumber,
-			).promise
+			const objectJob = new BrowserJob(thread2, {
+				input: 5_000,
+				context: { id: 'abort-object', signal: objectController.signal },
+				result: isNumber,
+			}).promise
 			objectController.abort(objectReason)
 			await expect(objectJob).rejects.toBe(objectReason)
 		})
@@ -163,32 +167,28 @@ describe('browser factories', () => {
 			const thread = await createBrowserThread(buildBrowserFixtureURL('graceful.ts'))
 			teardown.add(() => thread.worker.terminate())
 
-			const identity = await new BrowserJob(
-				thread,
-				0,
-				{ id: 'grace-warm', signal: new AbortController().signal },
-				isString,
-			).promise
+			const identity = await new BrowserJob(thread, {
+				input: 0,
+				context: { id: 'grace-warm', signal: new AbortController().signal },
+				result: isString,
+			}).promise
 			const controller = new AbortController()
 			const reason = Object.freeze({ command: 'stop' })
-			const pending = new BrowserJob(
-				thread,
-				60_000,
-				{ id: 'grace-reply', signal: controller.signal },
-				isString,
-				[],
-				5_000,
-			).promise
+			const pending = new BrowserJob(thread, {
+				input: 60_000,
+				context: { id: 'grace-reply', signal: controller.signal },
+				result: isString,
+				grace: 5_000,
+			}).promise
 			controller.abort(reason)
 			await expect(pending).rejects.toBe(reason)
 			expect(thread.alive).toBe(true)
 			await expect(
-				new BrowserJob(
-					thread,
-					0,
-					{ id: 'grace-next', signal: new AbortController().signal },
-					isString,
-				).promise,
+				new BrowserJob(thread, {
+					input: 0,
+					context: { id: 'grace-next', signal: new AbortController().signal },
+					result: isString,
+				}).promise,
 			).resolves.toBe(identity)
 		})
 
@@ -197,14 +197,12 @@ describe('browser factories', () => {
 			teardown.add(() => thread.worker.terminate())
 
 			const controller = new AbortController()
-			const pending = new BrowserJob(
-				thread,
-				60_000,
-				{ id: 'grace-expire', signal: controller.signal },
-				isString,
-				[],
-				50,
-			).promise
+			const pending = new BrowserJob(thread, {
+				input: 60_000,
+				context: { id: 'grace-expire', signal: controller.signal },
+				result: isString,
+				grace: 50,
+			}).promise
 			controller.abort('expired')
 			await expect(pending).rejects.toBe('expired')
 			expect(thread.alive).toBe(false)
@@ -215,14 +213,12 @@ describe('browser factories', () => {
 			teardown.add(() => thread.worker.terminate())
 
 			const controller = new AbortController()
-			const pending = new BrowserJob(
-				thread,
-				-60_000,
-				{ id: 'grace-error', signal: controller.signal },
-				isString,
-				[],
-				30_000,
-			).promise
+			const pending = new BrowserJob(thread, {
+				input: -60_000,
+				context: { id: 'grace-error', signal: controller.signal },
+				result: isString,
+				grace: 30_000,
+			}).promise
 			controller.abort('errored')
 			await expect(pending).rejects.toBe('errored')
 			expect(thread.alive).toBe(false)
@@ -233,12 +229,11 @@ describe('browser factories', () => {
 			teardown.add(() => thread.worker.terminate())
 
 			const controller = new AbortController()
-			const pending = new BrowserJob(
-				thread,
-				60_000,
-				{ id: 'grace-zero', signal: controller.signal },
-				isString,
-			).promise
+			const pending = new BrowserJob(thread, {
+				input: 60_000,
+				context: { id: 'grace-zero', signal: controller.signal },
+				result: isString,
+			}).promise
 			controller.abort('immediate')
 			await expect(pending).rejects.toBe('immediate')
 			expect(thread.alive).toBe(false)
@@ -248,14 +243,12 @@ describe('browser factories', () => {
 			const thread = await createBrowserThread(buildBrowserFixtureURL('graceful.ts'))
 			teardown.add(() => thread.worker.terminate())
 
-			const pending = new BrowserJob(
-				thread,
-				60_000,
-				{ id: 'grace-preflight', signal: AbortSignal.abort('preflight') },
-				isString,
-				[],
-				5_000,
-			).promise
+			const pending = new BrowserJob(thread, {
+				input: 60_000,
+				context: { id: 'grace-preflight', signal: AbortSignal.abort('preflight') },
+				result: isString,
+				grace: 5_000,
+			}).promise
 			await expect(pending).rejects.toBe('preflight')
 			expect(thread.alive).toBe(true)
 		})
@@ -325,8 +318,135 @@ describe('browser factories', () => {
 						result: isNumber,
 						grace,
 					}),
-				).toThrow('grace must be a safe integer in 0..2147483647 milliseconds')
+				).toThrow(ContractError)
 			},
 		)
+	})
+
+	describe('browser thread lifecycle', () => {
+		it('resolves `ready` with the thread itself', async () => {
+			const thread = new BrowserThread(buildBrowserFixtureURL('double.ts'))
+			teardown.add(() => thread.destroy())
+
+			await expect(thread.ready).resolves.toBe(thread)
+			expect(thread.alive).toBe(true)
+		})
+
+		it('destroys the thread: marks it dead, latches `death`, and terminates the worker', async () => {
+			const thread = new BrowserThread(buildBrowserFixtureURL('double.ts'))
+			await thread.ready
+
+			const replies: unknown[] = []
+			thread.worker.addEventListener('message', (event) => replies.push(event.data))
+
+			thread.destroy()
+			expect(thread.alive).toBe(false)
+			expect(thread.death?.message).toBe('web worker terminated')
+
+			// A terminated worker answers nothing: the run posted after `destroy` gets no reply.
+			thread.worker.postMessage({
+				id: 'after-destroy',
+				job: 'after-destroy',
+				command: 'run',
+				input: 21,
+			})
+			await waitForDelay(150)
+			expect(replies).toEqual([])
+		})
+
+		it('evicts the thread without latching `death`', async () => {
+			const thread = new BrowserThread(buildBrowserFixtureURL('double.ts'))
+			teardown.add(() => thread.destroy())
+
+			thread.evict()
+			expect(thread.alive).toBe(false)
+			expect(thread.death).toBeUndefined()
+		})
+	})
+
+	describe('browser job option resolution', () => {
+		it('carries an `undefined` input through to the worker', async () => {
+			const thread = await createBrowserThread(buildBrowserFixtureURL('reportInput.ts'))
+			teardown.add(() => thread.worker.terminate())
+
+			const reply = await new BrowserJob(thread, {
+				input: undefined,
+				context: { id: 'undefined-input', signal: new AbortController().signal },
+				result: isString,
+			}).promise
+			expect(reply).toBe('undefined')
+		})
+
+		it.for([
+			['an array bag', []],
+			['a missing context', { input: 1, result: isNumber }],
+			['a context without a signal', { input: 1, context: { id: 'a' }, result: isNumber }],
+			['a missing result', { input: 1, context: { id: 'a', signal: AbortSignal.abort() } }],
+			[
+				'a result that is not a function',
+				{ context: { id: 'a', signal: AbortSignal.abort() }, result: 1 },
+			],
+			[
+				'a transfer that is not a list of objects',
+				{
+					context: { id: 'a', signal: AbortSignal.abort() },
+					result: isNumber,
+					transfer: ['buffer'],
+				},
+			],
+			[
+				'an undeclared key',
+				{ context: { id: 'a', signal: AbortSignal.abort() }, result: isNumber, extra: true },
+			],
+		])('refuses %s with a ContractError', async ([, bag]) => {
+			const thread = await createBrowserThread(buildBrowserFixtureURL('double.ts'))
+			teardown.add(() => thread.worker.terminate())
+
+			expect(() => Reflect.construct(BrowserJob, [thread, bag])).toThrow(ContractError)
+		})
+
+		it('refuses a grace outside the safe-integer range with a ContractError', async () => {
+			const thread = await createBrowserThread(buildBrowserFixtureURL('double.ts'))
+			teardown.add(() => thread.worker.terminate())
+
+			expect(
+				() =>
+					new BrowserJob(thread, {
+						input: 1,
+						context: { id: 'grace', signal: new AbortController().signal },
+						result: isNumber,
+						grace: -1,
+					}),
+			).toThrow(ContractError)
+		})
+	})
+
+	describe('web worker option resolution', () => {
+		const guards = { input: isNumber, result: isNumber }
+
+		it.for([
+			['an array bag', []],
+			['a missing script', { ...guards }],
+			['a script that is not a string, URL, or factory', { ...guards, script: 1 }],
+			['an input that is not a function', { script: 'worker.js', input: 1, result: isNumber }],
+			['a result that is not a function', { script: 'worker.js', input: isNumber, result: 1 }],
+			['a transfer that is not a function', { ...guards, script: 'worker.js', transfer: [] }],
+			['an undeclared key', { ...guards, script: 'worker.js', extra: true }],
+		])('refuses %s with a ContractError', ([, bag]) => {
+			expect(() => Reflect.construct(WebWorker, [bag])).toThrow(ContractError)
+		})
+
+		it('builds a queue from a valid bag', async () => {
+			const entity = new WebWorker({
+				script: buildBrowserFixtureURL('double.ts'),
+				input: isNumber,
+				result: isNumber,
+				grace: 0,
+			})
+			const queue = entity.build()
+			teardown.add(() => queue.destroy())
+
+			await expect(queue.enqueue(4)).resolves.toBe(8)
+		})
 	})
 })

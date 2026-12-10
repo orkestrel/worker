@@ -1,8 +1,19 @@
 import type { QueueContext } from '@orkestrel/queue'
 import type { Guard } from '@orkestrel/contract'
-import type { NodeThread } from './types.js'
+import type { JobInterface, JobOptions, NodeThread } from './types.js'
 import type { Worker as ThreadWorker } from 'node:worker_threads'
-import { attempt, isError, isRecord } from '@orkestrel/contract'
+import {
+	attempt,
+	defaultOption,
+	isError,
+	isFunction,
+	isRecord,
+	optionalOption,
+	requiredOption,
+	resolveOptionFields,
+} from '@orkestrel/contract'
+import { isQueueTimeout } from '@orkestrel/queue'
+import { isJobContext } from '@src/core'
 import { isReply } from './helpers.js'
 import { Thread } from './Thread.js'
 
@@ -55,12 +66,16 @@ import { Thread } from './Thread.js'
  *
  * const thread = await createThread(new URL('./double.js', import.meta.url))
  * const controller = new AbortController()
- * const job = new Job(thread, 21, { id: 'job-1', signal: controller.signal }, isNumber)
+ * const job = new Job(thread, {
+ * 	input: 21,
+ * 	context: { id: 'job-1', signal: controller.signal },
+ * 	result: isNumber,
+ * })
  * console.log(await job.promise) // 42
  * await thread.worker.terminate()
  * ```
  */
-export class Job<TResult> {
+export class Job<TResult> implements JobInterface<TResult> {
 	readonly #thread: NodeThread
 	readonly #worker: ThreadWorker
 	readonly #input: unknown
@@ -80,19 +95,33 @@ export class Job<TResult> {
 	#state: 'running' | 'draining' | 'settled' = 'running'
 	#timer: ReturnType<typeof setTimeout> | undefined
 
-	constructor(
-		thread: NodeThread,
-		input: unknown,
-		context: QueueContext,
-		result: Guard<TResult>,
-		grace = 0,
-	) {
+	/**
+	 * Dispatches a single correlated job onto a leased {@link NodeThread}.
+	 *
+	 * @param thread - The live worker thread
+	 * @param options - The `input` payload, queue `context`, `result` guard, and optional `grace`
+	 * @throws {ContractError} Thrown when `options` is not a plain object, `context` or `result` is
+	 *   missing or malformed, or `grace` is not a safe integer in `0..2_147_483_647`
+	 */
+	constructor(thread: NodeThread, options: JobOptions<TResult>) {
+		const resolved = resolveOptionFields(
+			options,
+			{
+				input: optionalOption((_value): _value is unknown => true),
+				context: requiredOption(isJobContext),
+				// A runtime check cannot recover the generic guard type; the predicate carries the type
+				// `JobOptions` declares.
+				result: requiredOption((value): value is Guard<TResult> => isFunction(value)),
+				grace: defaultOption(isQueueTimeout, 0, { limit: 'a safe integer in 0..2147483647' }),
+			},
+			{ door: 'Job' },
+		)
 		this.#thread = thread
 		this.#worker = thread.worker
-		this.#input = input
-		this.#context = context
-		this.#result = result
-		this.#grace = grace
+		this.#input = resolved.input
+		this.#context = resolved.context
+		this.#result = resolved.result
+		this.#grace = resolved.grace
 		const settlement = Promise.withResolvers<TResult>()
 		this.#promise = settlement.promise
 		this.#fulfill = settlement.resolve

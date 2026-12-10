@@ -1,6 +1,11 @@
 import type { Guard } from '@orkestrel/contract'
 import type { EmitterErrorHandler, EmitterHooks } from '@orkestrel/emitter'
-import type { QueueContext, QueueEventMap, QueueStoreInterface } from '@orkestrel/queue'
+import type {
+	QueueContext,
+	QueueEventMap,
+	QueueInterface,
+	QueueStoreInterface,
+} from '@orkestrel/queue'
 
 /**
  * Represents a worker-to-main reply envelope in the browser Web Worker wire protocol.
@@ -36,8 +41,11 @@ export type WebReply =
  * ```
  */
 export interface WebWorkerPort {
+	/** Posts a message to the other side of the port, optionally transferring ownership of objects. */
 	postMessage(message: unknown, transfer?: Transferable[]): void
+	/** Registers a listener for each `message` event the port receives. */
 	addEventListener(type: 'message', listener: (event: MessageEvent) => void): void
+	/** Starts message delivery on a port that queues messages until started. */
 	start?(): void
 }
 
@@ -81,6 +89,37 @@ export interface WebThread {
 }
 
 /**
+ * Represents the behavioral contract of `BrowserThread`: a {@link WebThread} that also reports
+ * readiness, can be evicted from its pool, and can be destroyed.
+ *
+ * @remarks
+ * `WebThread` stays the foreign observation shape that pools and jobs accept. This interface adds
+ * the members `BrowserThread` owns. `evict` marks the thread dead so the owning pool replaces it on
+ * the next lease and leaves the worker running. `destroy` is the entity's own teardown: it marks
+ * the thread dead, latches `death`, and terminates the underlying Web Worker.
+ *
+ * @example
+ * ```ts
+ * import { BrowserThread } from '@orkestrel/worker/browser'
+ * import type { BrowserThreadInterface } from '@orkestrel/worker/browser'
+ *
+ * const thread: BrowserThreadInterface = new BrowserThread(new URL('./worker.js', import.meta.url))
+ * const ready = await thread.ready
+ * console.log(ready.alive) // true
+ * thread.destroy()
+ * console.log(thread.alive) // false
+ * ```
+ */
+export interface BrowserThreadInterface extends WebThread {
+	/** Resolves with this thread once the worker handle has attached its terminal listeners. */
+	readonly ready: Promise<BrowserThreadInterface>
+	/** Marks the thread dead so the owning pool replaces it on the next lease. */
+	evict(): void
+	/** Marks the thread dead, latches `death`, and terminates the underlying Web Worker. */
+	destroy(): void
+}
+
+/**
  * Configures {@link createBrowserThread} when starting one browser module Web Worker.
  *
  * @remarks
@@ -99,6 +138,74 @@ export interface BrowserThreadOptions {
 }
 
 /**
+ * Configures one {@link BrowserJobInterface} dispatched onto a leased {@link WebThread}.
+ *
+ * @remarks
+ * - `input` — the structured-cloneable payload posted to the worker.
+ * - `context` — the queue execution context: `context.id` is the stable queue job id posted as
+ *   `job`, and `context.signal` is the per-attempt abort signal.
+ * - `result` — narrows the worker's reply value; a reply that fails the guard rejects the job.
+ * - `transfer` — the `Transferable` handles moved zero-copy with the `run` message. Default: none.
+ * - `grace` — the milliseconds an aborted job waits for the worker's cooperative reply before
+ *   terminating it. It must be a safe integer in `0..2_147_483_647`. Default: `0`, which
+ *   terminates at once.
+ *
+ * `input` accepts any value, `undefined` included. The job resolves `context`, `result`,
+ * `transfer`, and `grace` through `resolveOptions` and `resolveOptionFields`, and a bag or field
+ * that fails (`options` not a plain object, a missing or malformed `context` or `result`, a
+ * `grace` outside the safe-integer range `0..2_147_483_647`) is refused with a `ContractError`.
+ *
+ * @typeParam TResult - The guarded reply type resolved by the job's `promise`
+ *
+ * @example
+ * ```ts
+ * import type { BrowserJobOptions } from '@orkestrel/worker/browser'
+ *
+ * const options: BrowserJobOptions<number> = {
+ * 	input: 21,
+ * 	context: { id: 'job-1', signal: new AbortController().signal },
+ * 	result: (value): value is number => typeof value === 'number',
+ * }
+ * ```
+ */
+export interface BrowserJobOptions<TResult> {
+	readonly input: unknown
+	readonly context: QueueContext
+	readonly result: Guard<TResult>
+	readonly transfer?: readonly Transferable[]
+	readonly grace?: number
+}
+
+/**
+ * Represents one dispatched Web Worker job whose `promise` settles with the guarded reply.
+ *
+ * @remarks
+ * The behavioral contract of `BrowserJob`: construction dispatches the job onto the leased
+ * {@link WebThread} at once, and `promise` settles exactly once with the narrowed reply or with
+ * the failure, abort, or protocol-corruption cause.
+ *
+ * @typeParam TResult - The guarded reply type resolved by `promise`
+ *
+ * @example
+ * ```ts
+ * import { BrowserJob, createBrowserThread } from '@orkestrel/worker/browser'
+ *
+ * const thread = await createBrowserThread(new URL('./double.js', import.meta.url))
+ * const job = new BrowserJob(thread, {
+ * 	input: 21,
+ * 	context: { id: 'job-1', signal: new AbortController().signal },
+ * 	result: (value): value is number => typeof value === 'number',
+ * })
+ * console.log(await job.promise) // 42
+ * thread.worker.terminate()
+ * ```
+ */
+export interface BrowserJobInterface<TResult> {
+	/** Resolves with the narrowed reply or rejects with the failure or cancellation cause. */
+	readonly promise: Promise<TResult>
+}
+
+/**
  * Configures {@link createWebWorker} — a queued, pooled worker backed by browser module Web Workers.
  *
  * @remarks
@@ -107,6 +214,11 @@ export interface BrowserThreadOptions {
  * dispatch. Optional `grace` is the milliseconds an aborted job waits for the worker to answer
  * the cooperative abort before terminating it; a worker that answers in time stays pooled. It
  * must be a safe integer in `0..2_147_483_647`. Default: `0`, which terminates at once.
+ *
+ * The entity resolves the bag through `resolveOptions` and `resolveOptionFields`: an `options`
+ * value that is not a plain object, or a field that fails its check (`script`, `input`, `result`,
+ * `transfer`, or a `grace` outside the safe-integer range `0..2_147_483_647`), is refused with a
+ * `ContractError`.
  *
  * @typeParam TInput - The structured-cloneable input payload inferred from `input`
  * @typeParam TResult - The narrowed reply type inferred from `result`
@@ -135,6 +247,41 @@ export interface WebWorkerOptions<TInput, TResult> {
 	readonly timeout?: number
 	readonly grace?: number
 	readonly store?: QueueStoreInterface<TInput>
+}
+
+/**
+ * Represents the composition entity behind {@link createWebWorker}: queued, pooled module Web
+ * Workers built from one {@link WebWorkerOptions} bag.
+ *
+ * @remarks
+ * The behavioral contract of `WebWorker`: construction captures and validates the options, and
+ * `build` composes the core worker over pooled `BrowserThread` instances. Each `build` call
+ * returns an independent queue and pool, and the caller owns its `destroy`.
+ *
+ * @typeParam TInput - The structured-cloneable input payload
+ * @typeParam TResult - The guarded reply payload
+ *
+ * @example
+ * ```ts
+ * import { WebWorker } from '@orkestrel/worker/browser'
+ *
+ * const entity = new WebWorker({
+ * 	script: new URL('./double.js', import.meta.url),
+ * 	input: (value): value is number => typeof value === 'number',
+ * 	result: (value): value is number => typeof value === 'number',
+ * })
+ * const queue = entity.build()
+ * await queue.destroy()
+ * ```
+ */
+export interface WebWorkerInterface<TInput, TResult> {
+	/**
+	 * Builds the queue backed by pooled module Web Workers.
+	 *
+	 * @returns A `QueueInterface` dispatching jobs across pooled browser Web Workers
+	 * @throws Error Thrown when the underlying queue or pool refuses the captured options
+	 */
+	build(): QueueInterface<TInput, TResult>
 }
 
 /**
@@ -202,8 +349,11 @@ export interface ServiceWorkerOptions {
  */
 export interface ServiceWorkerHandle {
 	readonly registration: ServiceWorkerRegistration
+	/** Resolves with the registration once a Service Worker is active. */
 	ready(): Promise<ServiceWorkerRegistration>
+	/** Checks the script for a new version and resolves with the registration. */
 	update(): Promise<ServiceWorkerRegistration>
+	/** Unregisters the Service Worker and resolves with whether a registration was removed. */
 	unregister(): Promise<boolean>
 }
 
@@ -262,6 +412,7 @@ export interface ServiceWorkerCacheOptions {
  * ```
  */
 export interface ServiceWorkerLifecycleEvent {
+	/** Extends the event lifetime until the given promise settles. */
 	waitUntil(promise: Promise<unknown>): void
 }
 
@@ -285,6 +436,7 @@ export interface ServiceWorkerLifecycleEvent {
  */
 export interface ServiceWorkerFetchEvent extends ServiceWorkerLifecycleEvent {
 	readonly request: Request
+	/** Answers the request with the given response or the promise of one. */
 	respondWith(response: Response | Promise<Response>): void
 }
 
@@ -312,7 +464,9 @@ export interface ServiceWorkerFetchEvent extends ServiceWorkerLifecycleEvent {
 export interface ServiceWorkerTarget {
 	readonly location: { readonly origin: string; readonly href: string }
 	readonly clients: { claim(): Promise<void> }
+	/** Activates the installed worker without waiting for open clients to close. */
 	skipWaiting(): Promise<void>
+	/** Registers a listener for the `install`, `activate`, or `fetch` event. */
 	addEventListener(
 		type: 'install' | 'activate',
 		listener: (event: ServiceWorkerLifecycleEvent) => void,

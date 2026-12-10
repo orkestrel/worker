@@ -6,11 +6,23 @@ import type {
 	QueueInterface,
 	QueueStoreInterface,
 } from '@orkestrel/queue'
-import type { WebThread, WebWorkerOptions, WebWorkerScript } from './types.js'
+import type { WebThread, WebWorkerInterface, WebWorkerOptions, WebWorkerScript } from './types.js'
 import { createWorker } from '@src/core'
-import { attempt, isSafeInteger } from '@orkestrel/contract'
+import {
+	attempt,
+	defaultOption,
+	isFunction,
+	isNumber,
+	isObject,
+	isRecord,
+	isString,
+	optionalOption,
+	requiredOption,
+	resolveOptionFields,
+} from '@orkestrel/contract'
 import { BrowserJob } from './BrowserJob.js'
 import { BrowserThread } from './BrowserThread.js'
+import { isQueueTimeout } from '@orkestrel/queue'
 
 /**
  * Represents the composition entity backing {@link createWebWorker} over browser Web Workers.
@@ -35,7 +47,7 @@ import { BrowserThread } from './BrowserThread.js'
  * await queue.destroy()
  * ```
  */
-export class WebWorker<TInput, TResult> {
+export class WebWorker<TInput, TResult> implements WebWorkerInterface<TInput, TResult> {
 	readonly #on: EmitterHooks<QueueEventMap<TResult>> | undefined
 	readonly #error: EmitterErrorHandler | undefined
 	readonly #script: WebWorkerScript
@@ -53,26 +65,52 @@ export class WebWorker<TInput, TResult> {
 	 * Captures worker pool configuration for building a queued browser Web Worker facade.
 	 *
 	 * @param options - Worker script, guards, optional transfer selector, and queue/pool knobs
-	 * @throws Error Thrown when `options.grace` is defined and is not a safe integer in
-	 *   `0..2_147_483_647`
+	 * @throws {ContractError} Thrown when `options` is not a plain object, carries an undeclared
+	 *   key, has a malformed `script`, `input`, `result`, or `transfer`, or has a `grace` outside
+	 *   the safe-integer range `0..2_147_483_647`
 	 */
 	constructor(options: WebWorkerOptions<TInput, TResult>) {
-		this.#on = options.on
-		this.#error = options.error
-		this.#script = options.script
-		this.#name = options.name
-		this.#input = options.input
-		this.#result = options.result
-		this.#transfer = options.transfer
-		this.#concurrency = options.concurrency
-		this.#retries = options.retries
-		this.#timeout = options.timeout
-		const grace = options.grace
-		if (grace !== undefined && (!isSafeInteger(grace) || grace < 0 || grace > 2_147_483_647)) {
-			throw new Error('grace must be a safe integer in 0..2147483647 milliseconds')
-		}
-		this.#grace = grace ?? 0
-		this.#store = options.store
+		// A runtime check cannot recover a generic type, so the `on`, `error`, `input`, `result`,
+		// `transfer`, and `store` predicates prove the member's shape and carry the type
+		// `WebWorkerOptions` declares. Each key is read once; the queue and pool own their own
+		// validation.
+		const resolved = resolveOptionFields(
+			options,
+			{
+				on: optionalOption((value): value is EmitterHooks<QueueEventMap<TResult>> =>
+					isRecord(value),
+				),
+				error: optionalOption((value): value is EmitterErrorHandler => isFunction(value)),
+				script: requiredOption(
+					(value): value is WebWorkerScript =>
+						isString(value) || value instanceof URL || isFunction(value),
+				),
+				name: optionalOption(isString),
+				input: requiredOption((value): value is Guard<TInput> => isFunction(value)),
+				result: requiredOption((value): value is Guard<TResult> => isFunction(value)),
+				transfer: optionalOption((value): value is (input: TInput) => readonly Transferable[] =>
+					isFunction(value),
+				),
+				concurrency: optionalOption(isNumber),
+				retries: optionalOption(isNumber),
+				timeout: optionalOption(isNumber),
+				grace: defaultOption(isQueueTimeout, 0, { limit: 'a safe integer in 0..2147483647' }),
+				store: optionalOption((value): value is QueueStoreInterface<TInput> => isObject(value)),
+			},
+			{ door: 'WebWorker' },
+		)
+		this.#on = resolved.on
+		this.#error = resolved.error
+		this.#script = resolved.script
+		this.#name = resolved.name
+		this.#input = resolved.input
+		this.#result = resolved.result
+		this.#transfer = resolved.transfer
+		this.#concurrency = resolved.concurrency
+		this.#retries = resolved.retries
+		this.#timeout = resolved.timeout
+		this.#grace = resolved.grace
+		this.#store = resolved.store
 	}
 
 	/** Builds the underlying `QueueInterface` backed by pooled module Web Workers. */
@@ -103,7 +141,7 @@ export class WebWorker<TInput, TResult> {
 
 	#destroy(thread: WebThread): Promise<void> {
 		if (thread instanceof BrowserThread) {
-			thread.terminate()
+			thread.destroy()
 		} else {
 			thread.worker.terminate()
 		}
@@ -121,6 +159,12 @@ export class WebWorker<TInput, TResult> {
 			return Promise.reject(new Error('input did not satisfy input guard'))
 		}
 		const transfers = this.#transfer === undefined ? [] : this.#transfer(input)
-		return new BrowserJob(thread, input, context, this.#result, transfers, this.#grace).promise
+		return new BrowserJob(thread, {
+			input,
+			context,
+			result: this.#result,
+			transfer: transfers,
+			grace: this.#grace,
+		}).promise
 	}
 }

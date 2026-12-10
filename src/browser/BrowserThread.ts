@@ -1,4 +1,4 @@
-import type { BrowserThreadOptions, WebThread, WebWorkerScript } from './types.js'
+import type { BrowserThreadInterface, BrowserThreadOptions, WebWorkerScript } from './types.js'
 
 /**
  * Represents a live browser module Web Worker and its latched terminal liveness state.
@@ -13,12 +13,12 @@ import type { BrowserThreadOptions, WebThread, WebWorkerScript } from './types.j
  *
  * const thread = new BrowserThread(new URL('./worker.js', import.meta.url))
  * await thread.ready
- * thread.terminate()
+ * thread.destroy()
  * ```
  */
-export class BrowserThread implements WebThread {
+export class BrowserThread implements BrowserThreadInterface {
 	readonly #worker: Worker
-	readonly #ready: Promise<BrowserThread>
+	readonly #ready: Promise<BrowserThreadInterface>
 	readonly #recordErrorHandler: (event: ErrorEvent) => void
 	readonly #recordMessageErrorHandler: () => void
 	#alive = true
@@ -65,7 +65,7 @@ export class BrowserThread implements WebThread {
 	}
 
 	/** Resolves once the worker handle has attached its terminal listeners. */
-	get ready(): Promise<BrowserThread> {
+	get ready(): Promise<BrowserThreadInterface> {
 		return this.#ready
 	}
 
@@ -75,7 +75,7 @@ export class BrowserThread implements WebThread {
 	}
 
 	/** Marks the thread dead and immediately terminates the underlying Web Worker. */
-	terminate(): void {
+	destroy(): void {
 		this.#alive = false
 		if (this.#death === undefined) this.#death = new Error('web worker terminated')
 		this.#worker.terminate()

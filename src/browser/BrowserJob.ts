@@ -1,7 +1,19 @@
 import type { Guard } from '@orkestrel/contract'
 import type { QueueContext } from '@orkestrel/queue'
-import type { WebThread } from './types.js'
-import { isError, isRecord } from '@orkestrel/contract'
+import type { BrowserJobInterface, BrowserJobOptions, WebThread } from './types.js'
+import {
+	arrayOf,
+	defaultOption,
+	isError,
+	isFunction,
+	isObject,
+	isRecord,
+	optionalOption,
+	requiredOption,
+	resolveOptionFields,
+} from '@orkestrel/contract'
+import { isQueueTimeout } from '@orkestrel/queue'
+import { isJobContext } from '@src/core'
 import { BrowserThread } from './BrowserThread.js'
 import { isWebReply } from './helpers.js'
 
@@ -30,12 +42,16 @@ import { isWebReply } from './helpers.js'
  *
  * const isNumber = (value: unknown): value is number => typeof value === 'number'
  * const thread = await createBrowserThread(new URL('./double.js', import.meta.url))
- * const job = new BrowserJob(thread, 21, { id: 'j1', signal: new AbortController().signal }, isNumber)
+ * const job = new BrowserJob(thread, {
+ * 	input: 21,
+ * 	context: { id: 'j1', signal: new AbortController().signal },
+ * 	result: isNumber,
+ * })
  * await job.promise
  * thread.worker.terminate()
  * ```
  */
-export class BrowserJob<TResult> {
+export class BrowserJob<TResult> implements BrowserJobInterface<TResult> {
 	readonly #thread: WebThread
 	readonly #worker: Worker
 	readonly #input: unknown
@@ -59,28 +75,35 @@ export class BrowserJob<TResult> {
 	 * Dispatches a single correlated job onto a leased `WebThread`.
 	 *
 	 * @param thread - The live browser worker thread wrapper
-	 * @param input - The structured-cloneable input payload
-	 * @param context - The queue execution context carrying job `id` and attempt `signal`
-	 * @param result - The runtime type guard narrowing the reply payload
-	 * @param transfer - Optional transferable handles passed zero-copy in `postMessage`
-	 * @param grace - The milliseconds an aborted job waits for the worker's reply before
-	 *   terminating it. Default: `0`, which terminates at once.
+	 * @param options - The `input` payload, queue `context`, `result` guard, and optional
+	 *   `transfer` handles and `grace`
+	 * @throws {ContractError} Thrown when `options` is not a plain object, `context`, `result`, or
+	 *   `transfer` is malformed, or `grace` is not a safe integer in `0..2_147_483_647`
 	 */
-	constructor(
-		thread: WebThread,
-		input: unknown,
-		context: QueueContext,
-		result: Guard<TResult>,
-		transfer: readonly Transferable[] = [],
-		grace = 0,
-	) {
+	constructor(thread: WebThread, options: BrowserJobOptions<TResult>) {
+		const resolved = resolveOptionFields(
+			options,
+			{
+				input: optionalOption((_value): _value is unknown => true),
+				context: requiredOption(isJobContext),
+				// A runtime check cannot recover the generic guard type; the predicate carries the type
+				// `BrowserJobOptions` declares.
+				result: requiredOption((value): value is Guard<TResult> => isFunction(value)),
+				transfer: defaultOption(
+					(value): value is readonly Transferable[] => arrayOf(isObject)(value),
+					[],
+				),
+				grace: defaultOption(isQueueTimeout, 0, { limit: 'a safe integer in 0..2147483647' }),
+			},
+			{ door: 'BrowserJob' },
+		)
 		this.#thread = thread
 		this.#worker = thread.worker
-		this.#input = input
-		this.#context = context
-		this.#result = result
-		this.#transfer = transfer
-		this.#grace = grace
+		this.#input = resolved.input
+		this.#context = resolved.context
+		this.#result = resolved.result
+		this.#transfer = resolved.transfer
+		this.#grace = resolved.grace
 		const settlement = Promise.withResolvers<TResult>()
 		this.#promise = settlement.promise
 		this.#fulfill = settlement.resolve
@@ -209,7 +232,7 @@ export class BrowserJob<TResult> {
 
 	#evict(): void {
 		if (this.#thread instanceof BrowserThread) {
-			this.#thread.terminate()
+			this.#thread.destroy()
 			return
 		}
 		this.#worker.terminate()

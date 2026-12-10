@@ -6,20 +6,52 @@ import type {
 	QueueInterface,
 	QueueStoreInterface,
 } from '@orkestrel/queue'
-import type { NodeThread, NodeWorkerOptions } from './types.js'
+import type { NodeThread, NodeWorkerInterface, NodeWorkerOptions } from './types.js'
 import { createWorker } from '@src/core'
-import { attempt, isSafeInteger } from '@orkestrel/contract'
+import {
+	attempt,
+	defaultOption,
+	instanceOf,
+	isFunction,
+	isNumber,
+	isObject,
+	isRecord,
+	isString,
+	optionalOption,
+	orOf,
+	pickDefined,
+	requiredOption,
+	resolveOptionFields,
+} from '@orkestrel/contract'
+import { isQueueTimeout } from '@orkestrel/queue'
 import { Job } from './Job.js'
 import { Thread } from './Thread.js'
 
 /**
- * Represents the internal composition entity backing {@link createNodeWorker}.
+ * Represents the composition entity behind {@link createNodeWorker}.
  *
  * @remarks
  * Supplies bound Pool and Queue operations without nested function assignments. The resulting
  * public entity is the plain core {@link QueueInterface}.
+ *
+ * @typeParam TInput - The work payload each job carries
+ * @typeParam TResult - The value a thread resolves for a job
+ *
+ * @example
+ * ```ts
+ * import { NodeWorker } from '@orkestrel/worker/server'
+ *
+ * const entity = new NodeWorker({
+ * 	script: new URL('./double.js', import.meta.url),
+ * 	input: (value): value is number => typeof value === 'number',
+ * 	result: (value): value is number => typeof value === 'number',
+ * })
+ * const queue = entity.build()
+ * console.log(await queue.enqueue(21)) // 42
+ * await queue.destroy()
+ * ```
  */
-export class NodeWorker<TInput, TResult> {
+export class NodeWorker<TInput, TResult> implements NodeWorkerInterface<TInput, TResult> {
 	readonly #on: EmitterHooks<QueueEventMap<TResult>> | undefined
 	readonly #error: EmitterErrorHandler | undefined
 	readonly #script: string | URL
@@ -32,24 +64,51 @@ export class NodeWorker<TInput, TResult> {
 	readonly #grace: number
 	readonly #store: QueueStoreInterface<TInput> | undefined
 
+	/**
+	 * Captures worker pool configuration for building a queued worker-thread facade.
+	 *
+	 * @param options - Worker script, guards, and queue/pool knobs
+	 * @throws {ContractError} Thrown when `options` is not a plain object, carries an undeclared
+	 *   key, has a malformed `script`, `input`, or `result`, or has a `grace` outside the
+	 *   safe-integer range `0..2_147_483_647`
+	 */
 	constructor(options: NodeWorkerOptions<TInput, TResult>) {
-		this.#on = options.on
-		this.#error = options.error
-		this.#script = options.script
-		this.#input = options.input
-		this.#result = options.result
-		this.#workerData = options.workerData
-		this.#concurrency = options.concurrency
-		this.#retries = options.retries
-		this.#timeout = options.timeout
-		const grace = options.grace
-		if (grace !== undefined && (!isSafeInteger(grace) || grace < 0 || grace > 2_147_483_647)) {
-			throw new Error('grace must be a safe integer in 0..2147483647 milliseconds')
-		}
-		this.#grace = grace ?? 0
-		this.#store = options.store
+		// A runtime check cannot recover a generic type, so the `on`, `error`, `input`, `result`, and
+		// `store` predicates prove the member's shape and carry the type `NodeWorkerOptions` declares.
+		// Each key is read once, in declaration order; the queue and pool own their own validation.
+		const resolved = resolveOptionFields(
+			options,
+			{
+				on: optionalOption((value): value is EmitterHooks<QueueEventMap<TResult>> =>
+					isRecord(value),
+				),
+				error: optionalOption((value): value is EmitterErrorHandler => isFunction(value)),
+				script: requiredOption(orOf(isString, instanceOf(URL))),
+				input: requiredOption((value): value is Guard<TInput> => isFunction(value)),
+				result: requiredOption((value): value is Guard<TResult> => isFunction(value)),
+				workerData: optionalOption((_value): _value is unknown => true),
+				concurrency: optionalOption(isNumber),
+				retries: optionalOption(isNumber),
+				timeout: optionalOption(isNumber),
+				grace: defaultOption(isQueueTimeout, 0, { limit: 'a safe integer in 0..2147483647' }),
+				store: optionalOption((value): value is QueueStoreInterface<TInput> => isObject(value)),
+			},
+			{ door: 'NodeWorker' },
+		)
+		this.#on = resolved.on
+		this.#error = resolved.error
+		this.#script = resolved.script
+		this.#input = resolved.input
+		this.#result = resolved.result
+		this.#workerData = resolved.workerData
+		this.#concurrency = resolved.concurrency
+		this.#retries = resolved.retries
+		this.#timeout = resolved.timeout
+		this.#grace = resolved.grace
+		this.#store = resolved.store
 	}
 
+	/** Builds the underlying `QueueInterface` backed by pooled worker threads. */
 	build(): QueueInterface<TInput, TResult> {
 		return createWorker<TInput, NodeThread, TResult>({
 			pool: {
@@ -69,7 +128,7 @@ export class NodeWorker<TInput, TResult> {
 	}
 
 	#create(): Promise<NodeThread> {
-		return new Thread(this.#script, this.#workerData).promise
+		return new Thread(this.#script, pickDefined({ workerData: this.#workerData })).ready
 	}
 
 	async #destroy(thread: NodeThread): Promise<void> {
@@ -86,6 +145,6 @@ export class NodeWorker<TInput, TResult> {
 		if (!outcome.value) {
 			return Promise.reject(new Error('input did not satisfy input guard'))
 		}
-		return new Job(thread, input, context, this.#result, this.#grace).promise
+		return new Job(thread, { input, context, result: this.#result, grace: this.#grace }).promise
 	}
 }

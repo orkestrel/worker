@@ -1,13 +1,13 @@
 import type { ContractShape, Infer } from '@orkestrel/contract'
 import type { QueueInterface, QueueStoreInterface } from '@orkestrel/queue'
-import type { NodeThread, NodeWorkerOptions } from './types.js'
+import type { NodeWorkerOptions, ThreadInterface, ThreadOptions } from './types.js'
 import { createJSONDriver } from '@orkestrel/database/server'
 import { createDatabaseQueueStore } from '@orkestrel/queue'
 import { NodeWorker } from './NodeWorker.js'
 import { Thread } from './Thread.js'
 
 /**
- * Creates one live worker thread and resolves it as a {@link NodeThread} after it comes
+ * Creates one live worker thread and resolves it as a {@link ThreadInterface} after it comes
  * online.
  *
  * @remarks
@@ -26,19 +26,26 @@ import { Thread } from './Thread.js'
  * threads the same way; reach for this to drive one thread yourself.
  *
  * @param script - The worker module the thread runs (its module must call `serveWorker`)
- * @param workerData - Opaque, structured-cloneable data handed to the thread at spawn
- * @returns A promise resolving the online {@link NodeThread}
+ * @param options - Optional {@link ThreadOptions}: the `workerData` handed to the thread at spawn
+ * @returns A promise resolving the online {@link ThreadInterface}
+ * @throws {ContractError} Thrown synchronously when `options` is not a plain object or carries an
+ *   undeclared key
  *
  * @example
  * ```ts
  * import { createThread } from '@orkestrel/worker/server'
  *
- * const thread = await createThread(new URL('./double.js', import.meta.url))
+ * const thread = await createThread(new URL('./double.js', import.meta.url), {
+ * 	workerData: { scale: 2 },
+ * })
  * await thread.worker.terminate()
  * ```
  */
-export function createThread(script: string | URL, workerData?: unknown): Promise<NodeThread> {
-	return new Thread(script, workerData).promise
+export function createThread(
+	script: string | URL,
+	options?: ThreadOptions,
+): Promise<ThreadInterface> {
+	return new Thread(script, options).ready
 }
 
 /**

@@ -23,6 +23,7 @@ import {
 	postRun,
 	tempDatabasePath,
 	ThreadReply,
+	viewNodeWorkerOptions,
 } from '../../setupServer.js'
 
 // src/server/factories.ts — createJSONQueueStore over a real JSON file (node
@@ -93,7 +94,9 @@ describe('server factories', () => {
 
 	describe('createThread', () => {
 		it('resolves a live thread and clones its `workerData` across at spawn', async () => {
-			const thread = await createThread(buildFixtureURL('echo-data.ts'), { token: 'spawned' })
+			const thread = await createThread(buildFixtureURL('echo-data.ts'), {
+				workerData: { token: 'spawned' },
+			})
 			try {
 				expect(thread.alive).toBe(true)
 				expect(thread.death).toBeUndefined()
@@ -200,7 +203,7 @@ describe('server factories', () => {
 				},
 				reads,
 			)
-			const worker = createNodeWorker(probe)
+			const worker = createNodeWorker(viewNodeWorkerOptions(probe))
 			try {
 				expect(reads.calls.map(([property]) => property)).toEqual([
 					'on',

@@ -1,6 +1,11 @@
 import type { EmitterErrorHandler, EmitterHooks } from '@orkestrel/emitter'
 import type { Guard } from '@orkestrel/contract'
-import type { QueueContext, QueueEventMap, QueueStoreInterface } from '@orkestrel/queue'
+import type {
+	QueueContext,
+	QueueEventMap,
+	QueueInterface,
+	QueueStoreInterface,
+} from '@orkestrel/queue'
 import type { Worker as ThreadWorker } from 'node:worker_threads'
 
 /**
@@ -50,6 +55,125 @@ export interface NodeThread {
 }
 
 /**
+ * Represents the behavioral contract of `Thread`: a {@link NodeThread} that also reports
+ * readiness and can be evicted from its pool.
+ *
+ * @remarks
+ * `NodeThread` stays the foreign observation shape that pools and jobs accept. This interface adds
+ * the members `Thread` owns. `ready` resolves once the worker thread is online and rejects when
+ * the thread errors or exits before coming online. `evict` marks the thread dead so the owning
+ * pool replaces it on the next lease and leaves the worker running; terminate `worker` to stop it.
+ *
+ * @example
+ * ```ts
+ * import { Thread } from '@orkestrel/worker/server'
+ * import type { ThreadInterface } from '@orkestrel/worker/server'
+ *
+ * const thread: ThreadInterface = new Thread(new URL('./double.js', import.meta.url))
+ * const ready = await thread.ready
+ * console.log(ready.alive) // true
+ * thread.evict()
+ * console.log(thread.alive) // false
+ * await thread.worker.terminate()
+ * ```
+ */
+export interface ThreadInterface extends NodeThread {
+	/** Resolves with this thread once it is online, or rejects when it fails to start. */
+	readonly ready: Promise<ThreadInterface>
+	/** Marks the thread dead so the owning pool replaces it on the next lease. */
+	evict(): void
+}
+
+/**
+ * Configures one {@link NodeThread} spawned over `node:worker_threads`.
+ *
+ * @remarks
+ * - `workerData` — opaque data cloned to the thread at spawn; the key mirrors the
+ *   `node:worker_threads` `Worker` constructor option of the same name, and the thread reads it
+ *   back from `node:worker_threads`. It must be structured-cloneable. Default: none.
+ *
+ * The thread resolves the bag through `resolveOptions` and `resolveOptionFields`: an `options`
+ * value that is not a plain object, or a key other than the declared `workerData`, is refused with
+ * a `ContractError`.
+ *
+ * @example
+ * ```ts
+ * import type { ThreadOptions } from '@orkestrel/worker/server'
+ *
+ * const options: ThreadOptions = { workerData: { scale: 2 } }
+ * ```
+ */
+export interface ThreadOptions {
+	readonly workerData?: unknown
+}
+
+/**
+ * Configures one {@link JobInterface} dispatched onto a leased {@link NodeThread}.
+ *
+ * @remarks
+ * - `input` — the structured-cloneable payload posted to the thread.
+ * - `context` — the queue execution context: `context.id` is the stable queue job id posted as
+ *   `job`, and `context.signal` is the per-attempt abort signal.
+ * - `result` — narrows the thread's reply value; a reply that fails the guard rejects the job.
+ * - `grace` — the milliseconds an aborted job waits for the thread's cooperative reply before
+ *   terminating it. It must be a safe integer in `0..2_147_483_647`. Default: `0`, which
+ *   terminates at once.
+ *
+ * `input` accepts any value, `undefined` included. The job resolves `context`, `result`, and
+ * `grace` through `resolveOptions` and `resolveOptionFields`, and a bag or field that fails
+ * (`options` not a plain object, a missing or malformed `context` or `result`, a `grace` outside
+ * the safe-integer range `0..2_147_483_647`) is refused with a `ContractError`.
+ *
+ * @typeParam TResult - The narrowed reply type resolved by the job's `promise`
+ *
+ * @example
+ * ```ts
+ * import type { JobOptions } from '@orkestrel/worker/server'
+ *
+ * const options: JobOptions<number> = {
+ * 	input: 21,
+ * 	context: { id: 'job-1', signal: new AbortController().signal },
+ * 	result: (value): value is number => typeof value === 'number',
+ * }
+ * ```
+ */
+export interface JobOptions<TResult> {
+	readonly input: unknown
+	readonly context: QueueContext
+	readonly result: Guard<TResult>
+	readonly grace?: number
+}
+
+/**
+ * Represents one dispatched worker-thread job whose `promise` settles with the narrowed reply.
+ *
+ * @remarks
+ * The behavioral contract of `Job`: construction dispatches the job onto the leased
+ * {@link NodeThread} at once, and `promise` settles exactly once with the narrowed reply or with
+ * the failure, abort, thread death, or protocol-corruption cause.
+ *
+ * @typeParam TResult - The narrowed reply type resolved by `promise`
+ *
+ * @example
+ * ```ts
+ * import { createThread, Job } from '@orkestrel/worker/server'
+ *
+ * const thread = await createThread(new URL('./double.js', import.meta.url))
+ * const job = new Job(thread, {
+ * 	input: 21,
+ * 	context: { id: 'job-1', signal: new AbortController().signal },
+ * 	result: (value): value is number => typeof value === 'number',
+ * })
+ * console.log(await job.promise) // 42
+ * await thread.worker.terminate()
+ * ```
+ */
+export interface JobInterface<TResult> {
+	/** Resolves with the narrowed reply or rejects with the failure or cancellation cause. */
+	readonly promise: Promise<TResult>
+}
+
+/**
  * Configures `createNodeWorker` — a CPU-parallel worker over `node:worker_threads`.
  *
  * @remarks
@@ -82,6 +206,11 @@ export interface NodeThread {
  * - `error` — the emitter's listener-error handler; a listener throw routes
  *   here, not to a domain event.
  *
+ * The entity resolves the bag through `resolveOptions` and `resolveOptionFields`: an `options`
+ * value that is not a plain object, or a field that fails its check (`script`, `input`, `result`,
+ * or a `grace` outside the safe-integer range `0..2_147_483_647`), is refused with a
+ * `ContractError`.
+ *
  * @typeParam TInput - The work payload each job carries (inferred from `input`)
  * @typeParam TResult - The value a thread resolves for a job (inferred from `result`)
  */
@@ -97,6 +226,41 @@ export interface NodeWorkerOptions<TInput, TResult> {
 	readonly timeout?: number
 	readonly grace?: number
 	readonly store?: QueueStoreInterface<TInput>
+}
+
+/**
+ * Represents the composition entity behind {@link createNodeWorker}: a queue over pooled worker
+ * threads built from one {@link NodeWorkerOptions} bag.
+ *
+ * @remarks
+ * The behavioral contract of `NodeWorker`: construction captures and validates the options, and
+ * `build` composes the core worker over pooled `Thread` instances. Each `build` call returns an
+ * independent queue and pool, and the caller owns its `destroy`.
+ *
+ * @typeParam TInput - The work payload each job carries
+ * @typeParam TResult - The value a thread resolves for a job
+ *
+ * @example
+ * ```ts
+ * import { NodeWorker } from '@orkestrel/worker/server'
+ *
+ * const entity = new NodeWorker({
+ * 	script: new URL('./double.js', import.meta.url),
+ * 	input: (value): value is number => typeof value === 'number',
+ * 	result: (value): value is number => typeof value === 'number',
+ * })
+ * const queue = entity.build()
+ * await queue.destroy()
+ * ```
+ */
+export interface NodeWorkerInterface<TInput, TResult> {
+	/**
+	 * Builds the queue backed by pooled worker threads.
+	 *
+	 * @returns A `QueueInterface` dispatching jobs across pooled worker threads
+	 * @throws Error Thrown when the underlying queue or pool refuses the captured options
+	 */
+	build(): QueueInterface<TInput, TResult>
 }
 
 /**

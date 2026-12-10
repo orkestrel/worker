@@ -121,6 +121,54 @@ export class NodeWorkerOptionsProbe<TInput, TResult> implements NodeWorkerOption
 	}
 }
 
+/**
+ * Views a `NodeWorkerOptionsProbe` as a plain object whose own getters read through the probe.
+ *
+ * @remarks
+ * `NodeWorker` resolves its option bag through `resolveOptions`, which refuses a class instance, so
+ * the probe's prototype getters cannot be passed directly. Each own getter here forwards to the
+ * probe, so every read stays recorded and `replace` stays observable.
+ */
+export function viewNodeWorkerOptions<TInput, TResult>(
+	probe: NodeWorkerOptionsProbe<TInput, TResult>,
+): NodeWorkerOptions<TInput, TResult> {
+	return {
+		get on() {
+			return probe.on
+		},
+		get error() {
+			return probe.error
+		},
+		get script() {
+			return probe.script
+		},
+		get input() {
+			return probe.input
+		},
+		get result() {
+			return probe.result
+		},
+		get workerData() {
+			return probe.workerData
+		},
+		get concurrency() {
+			return probe.concurrency
+		},
+		get retries() {
+			return probe.retries
+		},
+		get timeout() {
+			return probe.timeout
+		},
+		get grace() {
+			return probe.grace
+		},
+		get store() {
+			return probe.store
+		},
+	}
+}
+
 /** Represents a pending reply from a real worker thread with stable listener identities. */
 export class ThreadReply {
 	readonly #thread: ThreadWorker
@@ -584,10 +632,10 @@ export const THREAD_SCENARIOS: ReadonlyArray<
 		transition: { name: 'exit during spawn', from: 'spawning', event: 'exit', to: 'dead' },
 		arrange: () => {},
 		act: async (context) => {
-			const thread = new Thread(buildFixtureURL('double.ts'), undefined)
+			const thread = new Thread(buildFixtureURL('double.ts'))
 			context.assign(thread)
 			const termination = thread.worker.terminate()
-			await assert.rejects(thread.promise)
+			await assert.rejects(thread.ready)
 			await termination
 			context.recordReadiness('rejected')
 		},
@@ -682,7 +730,11 @@ export async function buildJobMatrixCases(): Promise<readonly MatrixCase[]> {
 				await thread.worker.terminate()
 				const controller = new AbortController()
 				const [settled] = await Promise.allSettled([
-					new Job(thread, 1, { id: 'j-dead', signal: controller.signal }, isNumber).promise,
+					new Job(thread, {
+						input: 1,
+						context: { id: 'j-dead', signal: controller.signal },
+						result: isNumber,
+					}).promise,
 				])
 				return {
 					settlement: settled?.status === 'fulfilled' ? 'fulfilled' : 'rejected',
@@ -701,12 +753,11 @@ export async function buildJobMatrixCases(): Promise<readonly MatrixCase[]> {
 				})
 				try {
 					const controller = new AbortController()
-					const pending = new Job(
-						thread,
-						5_000,
-						{ id: 'j-abort', signal: controller.signal },
-						isNumber,
-					).promise
+					const pending = new Job(thread, {
+						input: 5_000,
+						context: { id: 'j-abort', signal: controller.signal },
+						result: isNumber,
+					}).promise
 					controller.abort(new Error('cancel'))
 					const [settled] = await Promise.allSettled([pending])
 					return {
@@ -726,7 +777,11 @@ export async function buildJobMatrixCases(): Promise<readonly MatrixCase[]> {
 				try {
 					const controller = new AbortController()
 					const [settled] = await Promise.allSettled([
-						new Job(thread, 21, { id: 'j-ok', signal: controller.signal }, isNumber).promise,
+						new Job(thread, {
+							input: 21,
+							context: { id: 'j-ok', signal: controller.signal },
+							result: isNumber,
+						}).promise,
 					])
 					return {
 						settlement: settled?.status === 'fulfilled' ? 'fulfilled' : 'rejected',
@@ -745,7 +800,11 @@ export async function buildJobMatrixCases(): Promise<readonly MatrixCase[]> {
 				try {
 					const controller = new AbortController()
 					const [settled] = await Promise.allSettled([
-						new Job(thread, 21, { id: 'j-bad-res', signal: controller.signal }, isString).promise,
+						new Job(thread, {
+							input: 21,
+							context: { id: 'j-bad-res', signal: controller.signal },
+							result: isString,
+						}).promise,
 					])
 					return {
 						settlement: settled?.status === 'fulfilled' ? 'fulfilled' : 'rejected',
@@ -764,7 +823,11 @@ export async function buildJobMatrixCases(): Promise<readonly MatrixCase[]> {
 				try {
 					const controller = new AbortController()
 					const [settled] = await Promise.allSettled([
-						new Job(thread, 1, { id: 'j-err-reply', signal: controller.signal }, isNumber).promise,
+						new Job(thread, {
+							input: 1,
+							context: { id: 'j-err-reply', signal: controller.signal },
+							result: isNumber,
+						}).promise,
 					])
 					return {
 						settlement: settled?.status === 'fulfilled' ? 'fulfilled' : 'rejected',
@@ -787,7 +850,11 @@ export async function buildJobMatrixCases(): Promise<readonly MatrixCase[]> {
 				try {
 					const controller = new AbortController()
 					const [settled] = await Promise.allSettled([
-						new Job(thread, -1, { id: 'j-malformed', signal: controller.signal }, isNumber).promise,
+						new Job(thread, {
+							input: -1,
+							context: { id: 'j-malformed', signal: controller.signal },
+							result: isNumber,
+						}).promise,
 					])
 					return {
 						settlement: settled?.status === 'fulfilled' ? 'fulfilled' : 'rejected',
@@ -809,12 +876,11 @@ export async function buildJobMatrixCases(): Promise<readonly MatrixCase[]> {
 				})
 				try {
 					const controller = new AbortController()
-					const pending = new Job(
-						thread,
-						5_000,
-						{ id: 'j-msgerr', signal: controller.signal },
-						isNumber,
-					).promise
+					const pending = new Job(thread, {
+						input: 5_000,
+						context: { id: 'j-msgerr', signal: controller.signal },
+						result: isNumber,
+					}).promise
 					await waitForCondition(
 						'job attached messageerror listener',
 						() => thread.worker.listenerCount('messageerror') >= 2,
@@ -838,12 +904,11 @@ export async function buildJobMatrixCases(): Promise<readonly MatrixCase[]> {
 				const thread = await createThread(buildFixtureURL('slow.ts'))
 				try {
 					const controller = new AbortController()
-					const pending = new Job(
-						thread,
-						5_000,
-						{ id: 'j-therr', signal: controller.signal },
-						isNumber,
-					).promise
+					const pending = new Job(thread, {
+						input: 5_000,
+						context: { id: 'j-therr', signal: controller.signal },
+						result: isNumber,
+					}).promise
 					await waitForCondition(
 						'job attached error listener',
 						() => thread.worker.listenerCount('error') >= 2,
@@ -872,7 +937,11 @@ export async function buildJobMatrixCases(): Promise<readonly MatrixCase[]> {
 				try {
 					const controller = new AbortController()
 					const [settled] = await Promise.allSettled([
-						new Job(thread, -1, { id: 'j-exit', signal: controller.signal }, isNumber).promise,
+						new Job(thread, {
+							input: -1,
+							context: { id: 'j-exit', signal: controller.signal },
+							result: isNumber,
+						}).promise,
 					])
 					return {
 						settlement: settled?.status === 'fulfilled' ? 'fulfilled' : 'rejected',

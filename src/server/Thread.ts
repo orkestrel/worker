@@ -1,19 +1,32 @@
-import type { NodeThread } from './types.js'
+import type { ThreadInterface, ThreadOptions } from './types.js'
 import { Worker as ThreadWorker } from 'node:worker_threads'
+import { optionalOption, pickDefined, resolveOptionFields } from '@orkestrel/contract'
 
 /**
- * Represents the internal mutable implementation of the readonly {@link NodeThread} observation
- * contract.
+ * Represents one live `node:worker_threads` thread plus its latched liveness state.
  *
  * @remarks
  * Liveness and the first terminal error live behind runtime-private fields. Thread `error`,
  * `messageerror`, and `exit` all latch death, so pool validation cannot reuse a thread whose
- * inbound message could not be deserialized.
+ * inbound message could not be deserialized. `ready` resolves when the thread comes online and
+ * rejects when it errors or exits first.
+ *
+ * @example
+ * ```ts
+ * import { Thread } from '@orkestrel/worker/server'
+ *
+ * const thread = new Thread(new URL('./double.js', import.meta.url), { workerData: { scale: 2 } })
+ * const ready = await thread.ready
+ * console.log(ready.alive) // true
+ * thread.evict()
+ * console.log(thread.alive) // false
+ * await thread.worker.terminate()
+ * ```
  */
-export class Thread implements NodeThread {
+export class Thread implements ThreadInterface {
 	readonly #worker: ThreadWorker
-	readonly #promise: Promise<NodeThread>
-	readonly #resolve: (value: NodeThread | PromiseLike<NodeThread>) => void
+	readonly #promise: Promise<ThreadInterface>
+	readonly #resolve: (value: ThreadInterface | PromiseLike<ThreadInterface>) => void
 	readonly #reject: (reason?: unknown) => void
 	readonly #recordHandler: (error: Error) => void
 	readonly #recordExitHandler: (code: number) => void
@@ -23,11 +36,21 @@ export class Thread implements NodeThread {
 	#alive = true
 	#death: Error | undefined
 
-	constructor(script: string | URL, workerData: unknown) {
-		this.#worker = new ThreadWorker(script, {
-			...(workerData !== undefined ? { workerData } : {}),
-		})
-		const readiness = Promise.withResolvers<NodeThread>()
+	/**
+	 * Spawns a worker thread that runs `script`.
+	 *
+	 * @param script - The worker module the thread runs (its module must call `serveWorker`)
+	 * @param options - Optional `workerData` cloned to the thread at spawn
+	 * @throws {ContractError} Thrown when `options` is not a plain object or carries an undeclared key
+	 */
+	constructor(script: string | URL, options?: ThreadOptions) {
+		const resolved = resolveOptionFields(
+			options,
+			{ workerData: optionalOption((_value): _value is unknown => true) },
+			{ door: 'Thread' },
+		)
+		this.#worker = new ThreadWorker(script, pickDefined({ workerData: resolved.workerData }))
+		const readiness = Promise.withResolvers<ThreadInterface>()
 		this.#promise = readiness.promise
 		this.#resolve = readiness.resolve
 		this.#reject = readiness.reject
@@ -57,7 +80,7 @@ export class Thread implements NodeThread {
 		return this.#death
 	}
 
-	get promise(): Promise<NodeThread> {
+	get ready(): Promise<ThreadInterface> {
 		return this.#promise
 	}
 

@@ -1,8 +1,16 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { isBoolean, isNumber, isRecord, isString, numberShape, unionOf } from '@orkestrel/contract'
+import {
+	ContractError,
+	isBoolean,
+	isNumber,
+	isRecord,
+	isString,
+	numberShape,
+	unionOf,
+} from '@orkestrel/contract'
 import { InMemoryQueueStore } from '@orkestrel/queue'
 import { fileURLToPath } from 'node:url'
-import { createNodeWorker, createThread, Job, isReply } from '@src/server'
+import { createNodeWorker, createThread, isReply, Job, NodeWorker, Thread } from '@src/server'
 import { createTeardown, waitForCondition } from '@orkestrel/test'
 import {
 	buildFixtureURL,
@@ -11,6 +19,8 @@ import {
 	isThrowingResult,
 	isWorkerNumberArray,
 	isWorkerPayload,
+	postRun,
+	ThreadReply,
 	trackNodeWorker,
 } from '../../setupServer.js'
 
@@ -576,8 +586,11 @@ describe('server helpers', () => {
 			expect(thread.alive).toBe(false)
 			expect(thread.death).toBeDefined()
 			const controller = new AbortController()
-			const pending = new Job(thread, 1, { id: 'post-death', signal: controller.signal }, isNumber)
-				.promise
+			const pending = new Job(thread, {
+				input: 1,
+				context: { id: 'post-death', signal: controller.signal },
+				result: isNumber,
+			}).promise
 			await expect(pending).rejects.toBe(thread.death)
 		})
 	})
@@ -588,12 +601,11 @@ describe('server helpers', () => {
 			try {
 				const controller = new AbortController()
 				const reason = Object.freeze({ command: 'stop', source: 'caller' })
-				const pending = new Job(
-					thread,
-					5_000,
-					{ id: 'exact-abort', signal: controller.signal },
-					isNumber,
-				).promise
+				const pending = new Job(thread, {
+					input: 5_000,
+					context: { id: 'exact-abort', signal: controller.signal },
+					result: isNumber,
+				}).promise
 				controller.abort(reason)
 				await expect(pending).rejects.toBe(reason)
 			} finally {
@@ -605,12 +617,11 @@ describe('server helpers', () => {
 			const thread = await createThread(buildFixtureURL('crash.ts'))
 			try {
 				const controller = new AbortController()
-				const pending = new Job(
-					thread,
-					-1,
-					{ id: 'exact-crash', signal: controller.signal },
-					isNumber,
-				).promise
+				const pending = new Job(thread, {
+					input: -1,
+					context: { id: 'exact-crash', signal: controller.signal },
+					result: isNumber,
+				}).promise
 				const [settlement] = await Promise.allSettled([pending])
 				const failure = settlement?.status === 'rejected' ? settlement.reason : undefined
 				expect(failure).toBe(thread.death)
@@ -631,23 +642,21 @@ describe('server helpers', () => {
 			try {
 				const controller = new AbortController()
 				const reason = Object.freeze({ command: 'stop' })
-				const pending = new Job(
-					thread,
-					60_000,
-					{ id: 'grace-reply', signal: controller.signal },
-					isNumber,
-					5_000,
-				).promise
+				const pending = new Job(thread, {
+					input: 60_000,
+					context: { id: 'grace-reply', signal: controller.signal },
+					result: isNumber,
+					grace: 5_000,
+				}).promise
 				controller.abort(reason)
 				await expect(pending).rejects.toBe(reason)
 				expect(thread.alive).toBe(true)
-				const next = new Job(
-					thread,
-					0,
-					{ id: 'grace-next', signal: new AbortController().signal },
-					isNumber,
-					5_000,
-				).promise
+				const next = new Job(thread, {
+					input: 0,
+					context: { id: 'grace-next', signal: new AbortController().signal },
+					result: isNumber,
+					grace: 5_000,
+				}).promise
 				await expect(next).resolves.toBe(thread.worker.threadId)
 			} finally {
 				await thread.worker.terminate()
@@ -659,13 +668,12 @@ describe('server helpers', () => {
 			try {
 				const controller = new AbortController()
 				const started = performance.now()
-				const pending = new Job(
-					thread,
-					3_000,
-					{ id: 'grace-expire', signal: controller.signal },
-					isNumber,
-					50,
-				).promise
+				const pending = new Job(thread, {
+					input: 3_000,
+					context: { id: 'grace-expire', signal: controller.signal },
+					result: isNumber,
+					grace: 50,
+				}).promise
 				controller.abort('expired')
 				await expect(pending).rejects.toBe('expired')
 				expect(performance.now() - started).toBeLessThan(2_000)
@@ -679,13 +687,12 @@ describe('server helpers', () => {
 			const thread = await createThread(buildFixtureURL('graceful.ts'))
 			try {
 				const controller = new AbortController()
-				const pending = new Job(
-					thread,
-					-60_000,
-					{ id: 'grace-exit', signal: controller.signal },
-					isNumber,
-					30_000,
-				).promise
+				const pending = new Job(thread, {
+					input: -60_000,
+					context: { id: 'grace-exit', signal: controller.signal },
+					result: isNumber,
+					grace: 30_000,
+				}).promise
 				controller.abort('exited')
 				await expect(pending).rejects.toBe('exited')
 				expect(thread.alive).toBe(false)
@@ -698,12 +705,11 @@ describe('server helpers', () => {
 			const thread = await createThread(buildFixtureURL('graceful.ts'))
 			try {
 				const controller = new AbortController()
-				const pending = new Job(
-					thread,
-					60_000,
-					{ id: 'grace-zero', signal: controller.signal },
-					isNumber,
-				).promise
+				const pending = new Job(thread, {
+					input: 60_000,
+					context: { id: 'grace-zero', signal: controller.signal },
+					result: isNumber,
+				}).promise
 				controller.abort('immediate')
 				await expect(pending).rejects.toBe('immediate')
 				expect(thread.alive).toBe(false)
@@ -715,21 +721,19 @@ describe('server helpers', () => {
 		it('rejects an already-aborted dispatch without posting work or terminating the thread', async () => {
 			const thread = await createThread(buildFixtureURL('graceful.ts'))
 			try {
-				const pending = new Job(
-					thread,
-					60_000,
-					{ id: 'grace-preflight', signal: AbortSignal.abort('preflight') },
-					isNumber,
-					5_000,
-				).promise
+				const pending = new Job(thread, {
+					input: 60_000,
+					context: { id: 'grace-preflight', signal: AbortSignal.abort('preflight') },
+					result: isNumber,
+					grace: 5_000,
+				}).promise
 				await expect(pending).rejects.toBe('preflight')
 				expect(thread.alive).toBe(true)
-				const next = new Job(
-					thread,
-					0,
-					{ id: 'grace-after-preflight', signal: new AbortController().signal },
-					isNumber,
-				).promise
+				const next = new Job(thread, {
+					input: 0,
+					context: { id: 'grace-after-preflight', signal: new AbortController().signal },
+					result: isNumber,
+				}).promise
 				await expect(next).resolves.toBe(thread.worker.threadId)
 			} finally {
 				await thread.worker.terminate()
@@ -810,7 +814,7 @@ describe('server helpers', () => {
 						result: isNumber,
 						grace,
 					}),
-				).toThrow('grace must be a safe integer in 0..2147483647 milliseconds')
+				).toThrow(ContractError)
 			},
 		)
 	})
@@ -827,12 +831,11 @@ describe('server helpers', () => {
 			try {
 				const controller = new AbortController()
 				const reason = Object.freeze({ command: 'stop', source: 'foreign' })
-				const pending = new Job(
-					foreign,
-					5_000,
-					{ id: 'foreign-abort', signal: controller.signal },
-					isNumber,
-				).promise
+				const pending = new Job(foreign, {
+					input: 5_000,
+					context: { id: 'foreign-abort', signal: controller.signal },
+					result: isNumber,
+				}).promise
 				controller.abort(reason)
 				await expect(pending).rejects.toBe(reason)
 				expect(foreign.alive).toBe(true)
@@ -851,12 +854,11 @@ describe('server helpers', () => {
 			try {
 				const baseline = thread.worker.listenerCount('messageerror')
 				const controller = new AbortController()
-				const pending = new Job(
-					thread,
-					2,
-					{ id: 'listener-lifecycle', signal: controller.signal },
-					isNumber,
-				).promise
+				const pending = new Job(thread, {
+					input: 2,
+					context: { id: 'listener-lifecycle', signal: controller.signal },
+					result: isNumber,
+				}).promise
 				expect(thread.worker.listenerCount('messageerror')).toBe(baseline + 1)
 				await expect(pending).resolves.toBe(4)
 				expect(thread.worker.listenerCount('messageerror')).toBe(baseline)
@@ -1019,6 +1021,134 @@ describe('server helpers', () => {
 			// A guard on the fixture URL itself — the `createNodeWorker` round-trip suites are the proof
 			// the relative `serveWorker` import resolves when Node loads the script in a thread.
 			expect(fileURLToPath(buildFixtureURL('double.ts'))).toContain('fixtures')
+		})
+	})
+
+	describe('thread option resolution and readiness', () => {
+		it('resolves `ready` with the thread itself once it is online', async () => {
+			const thread = new Thread(buildFixtureURL('double.ts'))
+			try {
+				await expect(thread.ready).resolves.toBe(thread)
+				expect(thread.alive).toBe(true)
+			} finally {
+				await thread.worker.terminate()
+			}
+		})
+
+		it('clones `workerData` from the options bag to the thread', async () => {
+			const thread = new Thread(buildFixtureURL('echo-data.ts'), { workerData: { token: 'bag' } })
+			try {
+				await thread.ready
+				const reply = new ThreadReply(thread.worker, 'bag-1').promise
+				postRun(thread.worker, 'bag-1', 'bag-1', 0)
+				expect(await reply).toEqual({ id: 'bag-1', ok: true, value: { token: 'bag' } })
+			} finally {
+				await thread.worker.terminate()
+			}
+		})
+
+		it('accepts a bag whose `workerData` is `undefined`', async () => {
+			const thread = new Thread(buildFixtureURL('double.ts'), { workerData: undefined })
+			try {
+				await expect(thread.ready).resolves.toBe(thread)
+			} finally {
+				await thread.worker.terminate()
+			}
+		})
+
+		it.for([
+			['an array bag', []],
+			['a null bag', null],
+			['a string bag', 'workerData'],
+			['an undeclared key', { workerData: 1, extra: true }],
+		])('refuses %s with a ContractError', ([, bag]) => {
+			expect(() => Reflect.construct(Thread, [buildFixtureURL('double.ts'), bag])).toThrow(
+				ContractError,
+			)
+		})
+	})
+
+	describe('job option resolution', () => {
+		it('carries an `undefined` input through to the thread', async () => {
+			const thread = await createThread(buildFixtureURL('report-input.ts'))
+			try {
+				const reply = await new Job(thread, {
+					input: undefined,
+					context: { id: 'undefined-input', signal: new AbortController().signal },
+					result: isString,
+				}).promise
+				expect(reply).toBe('undefined')
+			} finally {
+				await thread.worker.terminate()
+			}
+		})
+
+		it.for([
+			['an array bag', []],
+			['a missing context', { input: 1, result: isNumber }],
+			['a context without a signal', { input: 1, context: { id: 'a' }, result: isNumber }],
+			['a missing result', { input: 1, context: { id: 'a', signal: AbortSignal.abort() } }],
+			[
+				'a result that is not a function',
+				{ context: { id: 'a', signal: AbortSignal.abort() }, result: 1 },
+			],
+			[
+				'an undeclared key',
+				{ context: { id: 'a', signal: AbortSignal.abort() }, result: isNumber, extra: true },
+			],
+		])('refuses %s with a ContractError', async ([, bag]) => {
+			const thread = await createThread(buildFixtureURL('double.ts'))
+			try {
+				expect(() => Reflect.construct(Job, [thread, bag])).toThrow(ContractError)
+			} finally {
+				await thread.worker.terminate()
+			}
+		})
+
+		it.for([-1, 1.5, Number.NaN, 2_147_483_648])(
+			'refuses a grace of %s with a ContractError',
+			async (grace) => {
+				const thread = await createThread(buildFixtureURL('double.ts'))
+				try {
+					expect(
+						() =>
+							new Job(thread, {
+								input: 1,
+								context: { id: 'grace', signal: new AbortController().signal },
+								result: isNumber,
+								grace,
+							}),
+					).toThrow(ContractError)
+				} finally {
+					await thread.worker.terminate()
+				}
+			},
+		)
+	})
+
+	describe('node worker option resolution', () => {
+		const guards = { input: isNumber, result: isNumber }
+
+		it.for([
+			['an array bag', []],
+			['a missing script', { ...guards }],
+			['a script that is not a string or URL', { ...guards, script: 1 }],
+			['an input that is not a function', { script: 'worker.js', input: 1, result: isNumber }],
+			['a result that is not a function', { script: 'worker.js', input: isNumber, result: 1 }],
+			['an undeclared key', { ...guards, script: 'worker.js', extra: true }],
+		])('refuses %s with a ContractError', ([, bag]) => {
+			expect(() => Reflect.construct(NodeWorker, [bag])).toThrow(ContractError)
+		})
+
+		it('builds a queue from a valid bag', async () => {
+			const queue = new NodeWorker({
+				script: buildFixtureURL('double.ts'),
+				input: isNumber,
+				result: isNumber,
+				grace: 0,
+			}).build()
+			teardown.add(() => queue.destroy())
+			await expect(queue.enqueue(4)).resolves.toBe(8)
 		})
 	})
 
