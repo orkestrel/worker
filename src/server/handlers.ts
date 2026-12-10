@@ -5,8 +5,9 @@ import { parentPort } from 'node:worker_threads'
 // The worker-side request handler. It is self-contained by necessity: this module loads as
 // raw `.ts` inside a spawned thread (Node ≥ 23.6 type-stripping), so runtime imports
 // use installed packages and Node modules, never `@src/*` or `.js`-relative source paths.
-// The inbound envelope is therefore narrowed inline rather than through a sibling guard in
-// `helpers.ts`, which would be a runtime import this module cannot make. A worker script
+// The inbound envelope is therefore narrowed inline rather than through a shared guard such as
+// the `isReply` the main side's `src/server/Job.ts` imports, which would be a runtime import
+// this module cannot make. A worker script
 // that needs the cloned `workerData` reads it directly from `node:worker_threads` (it is in
 // a thread already).
 

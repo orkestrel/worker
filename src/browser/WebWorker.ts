@@ -7,7 +7,7 @@ import type {
 	QueueStoreInterface,
 } from '@orkestrel/queue'
 import type { WebThread, WebWorkerInterface, WebWorkerOptions, WebWorkerScript } from './types.js'
-import { createWorker } from '@src/core'
+import { GRACE_LIMIT, createWorker } from '@src/core'
 import {
 	attempt,
 	defaultOption,
@@ -17,6 +17,7 @@ import {
 	isRecord,
 	isString,
 	optionalOption,
+	pickDefined,
 	requiredOption,
 	resolveOptionFields,
 } from '@orkestrel/contract'
@@ -94,7 +95,7 @@ export class WebWorker<TInput, TResult> implements WebWorkerInterface<TInput, TR
 				concurrency: optionalOption(isNumber),
 				retries: optionalOption(isNumber),
 				timeout: optionalOption(isNumber),
-				grace: defaultOption(isQueueTimeout, 0, { limit: 'a safe integer in 0..2147483647' }),
+				grace: defaultOption(isQueueTimeout, 0, { limit: GRACE_LIMIT }),
 				store: optionalOption((value): value is QueueStoreInterface<TInput> => isObject(value)),
 			},
 			{ door: 'WebWorker' },
@@ -120,23 +121,22 @@ export class WebWorker<TInput, TResult> implements WebWorkerInterface<TInput, TR
 				create: this.#create.bind(this),
 				destroy: this.#destroy.bind(this),
 				validate: this.#validate.bind(this),
-				...(this.#concurrency !== undefined ? { max: this.#concurrency } : {}),
+				...pickDefined({ max: this.#concurrency }),
 			},
 			handler: this.#handle.bind(this),
-			...(this.#on !== undefined ? { on: this.#on } : {}),
-			...(this.#error !== undefined ? { error: this.#error } : {}),
-			...(this.#concurrency !== undefined ? { concurrency: this.#concurrency } : {}),
-			...(this.#retries !== undefined ? { retries: this.#retries } : {}),
-			...(this.#timeout !== undefined ? { timeout: this.#timeout } : {}),
-			...(this.#store !== undefined ? { store: this.#store } : {}),
+			...pickDefined({
+				on: this.#on,
+				error: this.#error,
+				concurrency: this.#concurrency,
+				retries: this.#retries,
+				timeout: this.#timeout,
+				store: this.#store,
+			}),
 		})
 	}
 
 	#create(): Promise<WebThread> {
-		return new BrowserThread(
-			this.#script,
-			this.#name !== undefined ? { name: this.#name } : undefined,
-		).ready
+		return new BrowserThread(this.#script, pickDefined({ name: this.#name })).ready
 	}
 
 	#destroy(thread: WebThread): Promise<void> {

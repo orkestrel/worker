@@ -10,7 +10,7 @@ import {
 } from '@orkestrel/contract'
 import { InMemoryQueueStore } from '@orkestrel/queue'
 import { fileURLToPath } from 'node:url'
-import { createNodeWorker, createThread, isReply, Job, NodeWorker, Thread } from '@src/server'
+import { createNodeWorker, NodeWorker } from '@src/server'
 import { createTeardown, waitForCondition } from '@orkestrel/test'
 import {
 	buildFixtureURL,
@@ -19,25 +19,19 @@ import {
 	isThrowingResult,
 	isWorkerNumberArray,
 	isWorkerPayload,
-	postRun,
-	ThreadReply,
 	trackNodeWorker,
 } from '../../setupServer.js'
 
-// src/server/helpers.ts — the `isReply` predicate a `Job` filters inbound messages
-// with, proven directly at the end of this file, plus the main-side worker-thread machinery
-// (`createThread` / `Job`) it serves. The following round-trip suites drive
-// `createNodeWorker` over REAL worker threads (no mocking; the node `src:server`
-// project), exercising `createThread` + `Job` END TO END — each stands up a worker
-// against a real fixture script, drives
-// jobs, and tears it down in `afterEach` so no thread leaks and the process exits; the
-// fixtures are raw `.ts` loaded by Node's type-stripping; the server Vitest project supplies
-// the required flag on Node 22.12–22.17 and Node 23.0–23.5. Fixture paths resolve through the
-// shared `buildFixtureURL` helper, anchored to the workspace root.
+// src/server/NodeWorker.ts — `createNodeWorker` and `NodeWorker` driven over REAL worker threads
+// (no mocking; the node `src:server` project). Each suite stands up a worker against a real
+// fixture script, drives jobs, and tears it down in `afterEach` so no thread leaks and the
+// process exits; the fixtures are raw `.ts` loaded by Node's type-stripping; the server Vitest
+// project supplies the required flag on Node 22.12–22.17 and Node 23.0–23.5. Fixture paths
+// resolve through the shared `buildFixtureURL` helper, anchored to the workspace root.
 
 // Track every worker so it is destroyed even when an assertion throws.
 const teardown = createTeardown()
-describe('server helpers', () => {
+describe('NodeWorker', () => {
 	afterEach(() => teardown.destroy())
 
 	describe('createNodeWorker — round-trip over a thread', () => {
@@ -579,168 +573,6 @@ describe('server helpers', () => {
 		})
 	})
 
-	describe('job latched-death path (post-death dispatch settles immediately)', () => {
-		it('rejects a dispatch onto a thread that already died, from the latched death', async () => {
-			const thread = await createThread(buildFixtureURL('double.ts'))
-			await thread.worker.terminate()
-			expect(thread.alive).toBe(false)
-			expect(thread.death).toBeDefined()
-			const controller = new AbortController()
-			const pending = new Job(thread, {
-				input: 1,
-				context: { id: 'post-death', signal: controller.signal },
-				result: isNumber,
-			}).promise
-			await expect(pending).rejects.toBe(thread.death)
-		})
-	})
-
-	describe('job exact terminal causes', () => {
-		it('rejects with the exact caller abort reason object', async () => {
-			const thread = await createThread(buildFixtureURL('slow.ts'))
-			try {
-				const controller = new AbortController()
-				const reason = Object.freeze({ command: 'stop', source: 'caller' })
-				const pending = new Job(thread, {
-					input: 5_000,
-					context: { id: 'exact-abort', signal: controller.signal },
-					result: isNumber,
-				}).promise
-				controller.abort(reason)
-				await expect(pending).rejects.toBe(reason)
-			} finally {
-				await thread.worker.terminate()
-			}
-		})
-
-		it('rejects a code-1 crash with the exact latched thread death', async () => {
-			const thread = await createThread(buildFixtureURL('crash.ts'))
-			try {
-				const controller = new AbortController()
-				const pending = new Job(thread, {
-					input: -1,
-					context: { id: 'exact-crash', signal: controller.signal },
-					result: isNumber,
-				}).promise
-				const [settlement] = await Promise.allSettled([pending])
-				const failure = settlement?.status === 'rejected' ? settlement.reason : undefined
-				expect(failure).toBe(thread.death)
-				expect(thread.death?.message).toBe('worker thread exited (code 1)')
-			} finally {
-				await thread.worker.terminate()
-			}
-		})
-	})
-
-	// The `grace` state × event matrix for one `Job`: `running` → abort → `draining`, then a
-	// matching reply (keep the thread), a thread `exit` (terminate), or the expired timer
-	// (terminate) settles it. `graceful.ts` answers its abort at once; `identify.ts` spins and
-	// cannot read the abort until its loop ends.
-	describe('job cooperative abort grace', () => {
-		it('rejects with the exact reason and keeps the thread alive when it answers within grace', async () => {
-			const thread = await createThread(buildFixtureURL('graceful.ts'))
-			try {
-				const controller = new AbortController()
-				const reason = Object.freeze({ command: 'stop' })
-				const pending = new Job(thread, {
-					input: 60_000,
-					context: { id: 'grace-reply', signal: controller.signal },
-					result: isNumber,
-					grace: 5_000,
-				}).promise
-				controller.abort(reason)
-				await expect(pending).rejects.toBe(reason)
-				expect(thread.alive).toBe(true)
-				const next = new Job(thread, {
-					input: 0,
-					context: { id: 'grace-next', signal: new AbortController().signal },
-					result: isNumber,
-					grace: 5_000,
-				}).promise
-				await expect(next).resolves.toBe(thread.worker.threadId)
-			} finally {
-				await thread.worker.terminate()
-			}
-		})
-
-		it('terminates the thread with the exact reason when grace expires before a reply', async () => {
-			const thread = await createThread(buildFixtureURL('identify.ts'))
-			try {
-				const controller = new AbortController()
-				const started = performance.now()
-				const pending = new Job(thread, {
-					input: 3_000,
-					context: { id: 'grace-expire', signal: controller.signal },
-					result: isNumber,
-					grace: 50,
-				}).promise
-				controller.abort('expired')
-				await expect(pending).rejects.toBe('expired')
-				expect(performance.now() - started).toBeLessThan(2_000)
-				expect(thread.alive).toBe(false)
-			} finally {
-				await thread.worker.terminate()
-			}
-		})
-
-		it('terminates the thread with the exact reason when it exits while draining', async () => {
-			const thread = await createThread(buildFixtureURL('graceful.ts'))
-			try {
-				const controller = new AbortController()
-				const pending = new Job(thread, {
-					input: -60_000,
-					context: { id: 'grace-exit', signal: controller.signal },
-					result: isNumber,
-					grace: 30_000,
-				}).promise
-				controller.abort('exited')
-				await expect(pending).rejects.toBe('exited')
-				expect(thread.alive).toBe(false)
-			} finally {
-				await thread.worker.terminate()
-			}
-		})
-
-		it('terminates a cooperative thread at once when grace is zero', async () => {
-			const thread = await createThread(buildFixtureURL('graceful.ts'))
-			try {
-				const controller = new AbortController()
-				const pending = new Job(thread, {
-					input: 60_000,
-					context: { id: 'grace-zero', signal: controller.signal },
-					result: isNumber,
-				}).promise
-				controller.abort('immediate')
-				await expect(pending).rejects.toBe('immediate')
-				expect(thread.alive).toBe(false)
-			} finally {
-				await thread.worker.terminate()
-			}
-		})
-
-		it('rejects an already-aborted dispatch without posting work or terminating the thread', async () => {
-			const thread = await createThread(buildFixtureURL('graceful.ts'))
-			try {
-				const pending = new Job(thread, {
-					input: 60_000,
-					context: { id: 'grace-preflight', signal: AbortSignal.abort('preflight') },
-					result: isNumber,
-					grace: 5_000,
-				}).promise
-				await expect(pending).rejects.toBe('preflight')
-				expect(thread.alive).toBe(true)
-				const next = new Job(thread, {
-					input: 0,
-					context: { id: 'grace-after-preflight', signal: new AbortController().signal },
-					result: isNumber,
-				}).promise
-				await expect(next).resolves.toBe(thread.worker.threadId)
-			} finally {
-				await thread.worker.terminate()
-			}
-		})
-	})
-
 	describe('createNodeWorker — cooperative abort grace', () => {
 		it('serves the next job on the same thread after a signal abort answered within grace', async () => {
 			const worker = trackNodeWorker(
@@ -759,7 +591,7 @@ describe('server helpers', () => {
 			await waitForCondition('the long job is in flight', () => worker.active === 1, {
 				budget: 5_000,
 			})
-			controller.abort(new Error('cancelled'))
+			controller.abort(new Error('aborted'))
 			await expect(aborted).rejects.toBeDefined()
 			await expect(worker.enqueue(0)).resolves.toBe(leased)
 		})
@@ -817,72 +649,6 @@ describe('server helpers', () => {
 				).toThrow(ContractError)
 			},
 		)
-	})
-
-	describe('consumer-supplied NodeThread liveness', () => {
-		it('rejects the aborted job and terminates the supplied worker, leaving `alive` untouched', async () => {
-			// A foreign `NodeThread`: a real `ThreadWorker` this package did not produce, wrapped in a
-			// plain object satisfying the published interface. The documented obligation on
-			// `NodeThread` is that eviction reaches `alive` only for a thread this package produced,
-			// so this proves the abort still rejects the job and terminates the supplied worker while
-			// the implementer's own `alive` stays exactly as the implementer reports it.
-			const spawned = await createThread(buildFixtureURL('slow.ts'))
-			const foreign = { worker: spawned.worker, alive: true, death: undefined }
-			try {
-				const controller = new AbortController()
-				const reason = Object.freeze({ command: 'stop', source: 'foreign' })
-				const pending = new Job(foreign, {
-					input: 5_000,
-					context: { id: 'foreign-abort', signal: controller.signal },
-					result: isNumber,
-				}).promise
-				controller.abort(reason)
-				await expect(pending).rejects.toBe(reason)
-				expect(foreign.alive).toBe(true)
-				// Control: the abort really terminated the supplied worker, so the reading is about
-				// ownership of `alive` rather than about a dispatch that did nothing.
-				expect(foreign.worker.threadId).toBe(-1)
-			} finally {
-				await foreign.worker.terminate()
-			}
-		})
-	})
-
-	describe('job messageerror listener lifecycle', () => {
-		it('attaches one stable listener for the job and removes it on settlement', async () => {
-			const thread = await createThread(buildFixtureURL('double.ts'))
-			try {
-				const baseline = thread.worker.listenerCount('messageerror')
-				const controller = new AbortController()
-				const pending = new Job(thread, {
-					input: 2,
-					context: { id: 'listener-lifecycle', signal: controller.signal },
-					result: isNumber,
-				}).promise
-				expect(thread.worker.listenerCount('messageerror')).toBe(baseline + 1)
-				await expect(pending).resolves.toBe(4)
-				expect(thread.worker.listenerCount('messageerror')).toBe(baseline)
-			} finally {
-				await thread.worker.terminate()
-			}
-		})
-	})
-
-	describe('createNodeWorker — protocol robustness (stray messages)', () => {
-		it('ignores stray / foreign-id messages and still resolves the correct reply', async () => {
-			// `stray.ts` posts a message with NO `id` and a well-formed reply for a DIFFERENT id BEFORE
-			// its real reply. The `Job`'s `isReply` filter drops both (id mismatch), so the job still
-			// resolves its own correct value — a thread that chatters on the channel can't corrupt a job.
-			const worker = trackNodeWorker(
-				teardown,
-				createNodeWorker({
-					script: buildFixtureURL('stray.ts'),
-					input: isNumber,
-					result: isNumber,
-				}),
-			)
-			await expect(worker.enqueue(21)).resolves.toBe(42)
-		})
 	})
 
 	describe('createNodeWorker — protocol robustness (matching-id malformed reply)', () => {
@@ -1024,108 +790,6 @@ describe('server helpers', () => {
 		})
 	})
 
-	describe('thread option resolution and readiness', () => {
-		it('resolves `ready` with the thread itself once it is online', async () => {
-			const thread = new Thread(buildFixtureURL('double.ts'))
-			try {
-				await expect(thread.ready).resolves.toBe(thread)
-				expect(thread.alive).toBe(true)
-			} finally {
-				await thread.worker.terminate()
-			}
-		})
-
-		it('clones `workerData` from the options bag to the thread', async () => {
-			const thread = new Thread(buildFixtureURL('echo-data.ts'), { workerData: { token: 'bag' } })
-			try {
-				await thread.ready
-				const reply = new ThreadReply(thread.worker, 'bag-1').promise
-				postRun(thread.worker, 'bag-1', 'bag-1', 0)
-				expect(await reply).toEqual({ id: 'bag-1', ok: true, value: { token: 'bag' } })
-			} finally {
-				await thread.worker.terminate()
-			}
-		})
-
-		it('accepts a bag whose `workerData` is `undefined`', async () => {
-			const thread = new Thread(buildFixtureURL('double.ts'), { workerData: undefined })
-			try {
-				await expect(thread.ready).resolves.toBe(thread)
-			} finally {
-				await thread.worker.terminate()
-			}
-		})
-
-		it.for([
-			['an array bag', []],
-			['a null bag', null],
-			['a string bag', 'workerData'],
-			['an undeclared key', { workerData: 1, extra: true }],
-		])('refuses %s with a ContractError', ([, bag]) => {
-			expect(() => Reflect.construct(Thread, [buildFixtureURL('double.ts'), bag])).toThrow(
-				ContractError,
-			)
-		})
-	})
-
-	describe('job option resolution', () => {
-		it('carries an `undefined` input through to the thread', async () => {
-			const thread = await createThread(buildFixtureURL('report-input.ts'))
-			try {
-				const reply = await new Job(thread, {
-					input: undefined,
-					context: { id: 'undefined-input', signal: new AbortController().signal },
-					result: isString,
-				}).promise
-				expect(reply).toBe('undefined')
-			} finally {
-				await thread.worker.terminate()
-			}
-		})
-
-		it.for([
-			['an array bag', []],
-			['a missing context', { input: 1, result: isNumber }],
-			['a context without a signal', { input: 1, context: { id: 'a' }, result: isNumber }],
-			['a missing result', { input: 1, context: { id: 'a', signal: AbortSignal.abort() } }],
-			[
-				'a result that is not a function',
-				{ context: { id: 'a', signal: AbortSignal.abort() }, result: 1 },
-			],
-			[
-				'an undeclared key',
-				{ context: { id: 'a', signal: AbortSignal.abort() }, result: isNumber, extra: true },
-			],
-		])('refuses %s with a ContractError', async ([, bag]) => {
-			const thread = await createThread(buildFixtureURL('double.ts'))
-			try {
-				expect(() => Reflect.construct(Job, [thread, bag])).toThrow(ContractError)
-			} finally {
-				await thread.worker.terminate()
-			}
-		})
-
-		it.for([-1, 1.5, Number.NaN, 2_147_483_648])(
-			'refuses a grace of %s with a ContractError',
-			async (grace) => {
-				const thread = await createThread(buildFixtureURL('double.ts'))
-				try {
-					expect(
-						() =>
-							new Job(thread, {
-								input: 1,
-								context: { id: 'grace', signal: new AbortController().signal },
-								result: isNumber,
-								grace,
-							}),
-					).toThrow(ContractError)
-				} finally {
-					await thread.worker.terminate()
-				}
-			},
-		)
-	})
-
 	describe('node worker option resolution', () => {
 		const guards = { input: isNumber, result: isNumber }
 
@@ -1149,85 +813,6 @@ describe('server helpers', () => {
 			}).build()
 			teardown.add(() => queue.destroy())
 			await expect(queue.enqueue(4)).resolves.toBe(8)
-		})
-	})
-
-	describe('isReply — the reply-envelope predicate dispatch filters on', () => {
-		const id = 'job-1'
-
-		it('accepts a well-formed success reply for the id (any value, including falsy)', () => {
-			expect(isReply({ id, ok: true, value: 42 }, id)).toBe(true)
-			expect(isReply({ id, ok: true, value: 0 }, id)).toBe(true)
-			expect(isReply({ id, ok: true, value: undefined }, id)).toBe(true)
-			expect(isReply({ id, ok: true, value: null }, id)).toBe(true)
-		})
-
-		it('accepts a well-formed failure reply for the id (string error)', () => {
-			expect(isReply({ id, ok: false, error: 'boom' }, id)).toBe(true)
-		})
-
-		it('rejects a success envelope without its required value', () => {
-			expect(isReply({ id, ok: true }, id)).toBe(false)
-		})
-
-		it('rejects a reply whose id does not match (a foreign job)', () => {
-			expect(isReply({ id: 'other', ok: true, value: 1 }, id)).toBe(false)
-			expect(isReply({ id: 'other', ok: false, error: 'x' }, id)).toBe(false)
-		})
-
-		it('rejects a failure whose error is not a string (malformed payload)', () => {
-			expect(isReply({ id, ok: false, error: 7 }, id)).toBe(false)
-			expect(isReply({ id, ok: false }, id)).toBe(false)
-		})
-
-		it('rejects a malformed ok discriminant (neither true nor false)', () => {
-			expect(isReply({ id, ok: 'yes', value: 1 }, id)).toBe(false)
-			expect(isReply({ id, value: 1 }, id)).toBe(false)
-		})
-
-		it('rejects non-records and stray messages (no id) — total, never throws', () => {
-			expect(isReply(null, id)).toBe(false)
-			expect(isReply(undefined, id)).toBe(false)
-			expect(isReply('reply', id)).toBe(false)
-			expect(isReply(42, id)).toBe(false)
-			expect(isReply([id], id)).toBe(false)
-			expect(isReply({ ok: true, value: 1 }, id)).toBe(false)
-		})
-
-		it('contains hostile property getters and returns false', () => {
-			expect(
-				isReply(
-					{
-						get id(): string {
-							throw new Error('hostile id')
-						},
-					},
-					id,
-				),
-			).toBe(false)
-			expect(
-				isReply(
-					{
-						id,
-						get ok(): boolean {
-							throw new Error('hostile ok')
-						},
-					},
-					id,
-				),
-			).toBe(false)
-			expect(
-				isReply(
-					{
-						id,
-						ok: false,
-						get error(): string {
-							throw new Error('hostile error')
-						},
-					},
-					id,
-				),
-			).toBe(false)
 		})
 	})
 })

@@ -1,4 +1,5 @@
 import type { BrowserThreadInterface, BrowserThreadOptions, WebWorkerScript } from './types.js'
+import { isString, optionalOption, pickDefined, resolveOptionFields } from '@orkestrel/contract'
 
 /**
  * Represents a live browser module Web Worker and its latched terminal liveness state.
@@ -29,8 +30,15 @@ export class BrowserThread implements BrowserThreadInterface {
 	 *
 	 * @param script - The worker module URL, path, or factory returning a `Worker`
 	 * @param options - Optional worker `name` passed to the `Worker` constructor when `script` is a URL or path
+	 * @throws {ContractError} Thrown when `options` is not a plain object, carries an undeclared
+	 *   key, or has a non-string `name`
 	 */
 	constructor(script: WebWorkerScript, options?: BrowserThreadOptions) {
+		const resolved = resolveOptionFields(
+			options,
+			{ name: optionalOption(isString) },
+			{ door: 'BrowserThread' },
+		)
 		if (typeof script === 'function') {
 			this.#worker = script()
 		} else {
@@ -39,7 +47,7 @@ export class BrowserThread implements BrowserThreadInterface {
 			}
 			this.#worker = new globalThis.Worker(script, {
 				type: 'module',
-				...(options?.name !== undefined ? { name: options.name } : {}),
+				...pickDefined({ name: resolved.name }),
 			})
 		}
 		this.#recordErrorHandler = this.#recordError.bind(this)

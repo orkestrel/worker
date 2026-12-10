@@ -4,10 +4,9 @@ import type {
 	ServiceWorkerOptions,
 	ServiceWorkerStrategy,
 	ServiceWorkerTarget,
-	WebReply,
 	WebWorkerPort,
 } from './types.js'
-import { arrayOf, attempt, isRecord, isString } from '@orkestrel/contract'
+import { arrayOf, attempt, holds, isString, pickDefined } from '@orkestrel/contract'
 
 /**
  * Narrows an unknown scope or port value to a {@link WebWorkerPort}.
@@ -36,34 +35,6 @@ export function isWebWorkerPort(value: unknown): value is WebWorkerPort {
 		'addEventListener' in value &&
 		typeof value.addEventListener === 'function'
 	)
-}
-
-/**
- * Narrows an inbound worker message to a {@link WebReply} for a correlation `id`.
- *
- * @remarks
- * Validates non-throwing own properties against the wire contract so unrelated or hostile
- * messages are ignored without throwing.
- *
- * @param value - The inbound message payload
- * @param id - The expected per-dispatch correlation identifier
- * @returns True if the payload is a matching well-formed reply; false otherwise
- *
- * @example
- * ```ts
- * import { isWebReply } from '@orkestrel/worker/browser'
- *
- * isWebReply({ id: 'job-1', ok: true, value: 42 }, 'job-1') // true
- * ```
- */
-export function isWebReply(value: unknown, id: string): value is WebReply {
-	const outcome = attempt(() => {
-		if (!isRecord(value)) return false
-		if (value.id !== id) return false
-		if (value.ok === true) return 'value' in value
-		return value.ok === false && isString(value.error)
-	})
-	return outcome.success && outcome.value
 }
 
 /**
@@ -139,15 +110,15 @@ export async function registerServiceWorker(
 	if (!supportsServiceWorker()) {
 		throw new Error('navigator.serviceWorker is unavailable in this environment')
 	}
-	const registerOptions: RegistrationOptions = {
-		...(options?.scope !== undefined ? { scope: options.scope } : {}),
-		...(options?.type !== undefined ? { type: options.type } : {}),
-		...(options?.updateViaCache !== undefined ? { updateViaCache: options.updateViaCache } : {}),
-	}
+	const registerOptions: RegistrationOptions = pickDefined({
+		scope: options?.scope,
+		type: options?.type,
+		updateViaCache: options?.updateViaCache,
+	})
 	const registration = await globalThis.navigator.serviceWorker.register(script, registerOptions)
 	return {
 		registration,
-		ready: () => globalThis.navigator.serviceWorker.ready,
+		ready: globalThis.navigator.serviceWorker.ready,
 		update: () => registration.update(),
 		unregister: () => registration.unregister(),
 	}
@@ -172,7 +143,7 @@ export async function registerServiceWorker(
  * ```
  */
 export function isServiceWorkerTarget(value: unknown): value is ServiceWorkerTarget {
-	const outcome = attempt(() => {
+	return holds(() => {
 		if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
 		if ('document' in value) return false
 		if (!('location' in value) || !('clients' in value)) return false
@@ -195,7 +166,6 @@ export function isServiceWorkerTarget(value: unknown): value is ServiceWorkerTar
 			typeof value.addEventListener === 'function'
 		)
 	})
-	return outcome.success && outcome.value
 }
 
 /**

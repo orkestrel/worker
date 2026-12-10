@@ -85,8 +85,8 @@ describe('browser factories', () => {
 
 			const controller = new AbortController()
 			const slowJob = worker.enqueue(5_000, { signal: controller.signal })
-			controller.abort(new Error('cancelled by test'))
-			await expect(slowJob).rejects.toThrow('cancelled by test')
+			controller.abort(new Error('aborted by test'))
+			await expect(slowJob).rejects.toThrow('aborted by test')
 
 			await expect(worker.enqueue(5)).resolves.toBe(5)
 		})
@@ -131,7 +131,7 @@ describe('browser factories', () => {
 			expect(seen).toEqual([42])
 		})
 
-		it('preserves exact non-Error abort reason values on BrowserJob cancellation', async () => {
+		it('preserves exact non-Error abort reason values on BrowserJob abort', async () => {
 			const thread = await createBrowserThread(buildBrowserFixtureURL('slow.ts'))
 			teardown.add(() => thread.worker.terminate())
 
@@ -272,7 +272,7 @@ describe('browser factories', () => {
 				budget: 5_000,
 				interval: 5,
 			})
-			controller.abort(new Error('cancelled'))
+			controller.abort(new Error('aborted'))
 			await expect(aborted).rejects.toBeDefined()
 			await expect(worker.enqueue(0)).resolves.toBe(leased)
 		})
@@ -418,6 +418,30 @@ describe('browser factories', () => {
 						grace: -1,
 					}),
 			).toThrow(ContractError)
+		})
+	})
+
+	describe('browser thread option resolution', () => {
+		it.for([
+			['an array bag', []],
+			['a null bag', null],
+			['a string bag', 'worker'],
+			['a name that is not a string', { name: 1 }],
+			['an undeclared key', { name: 'worker', extra: true }],
+		])('refuses %s with a ContractError', ([, bag]) => {
+			expect(() =>
+				Reflect.construct(BrowserThread, [buildBrowserFixtureURL('double.ts'), bag]),
+			).toThrow(ContractError)
+		})
+
+		it('accepts a string name and an absent bag', async () => {
+			const named = new BrowserThread(buildBrowserFixtureURL('double.ts'), { name: 'doubler' })
+			const bare = new BrowserThread(buildBrowserFixtureURL('double.ts'))
+			teardown.add(() => named.destroy())
+			teardown.add(() => bare.destroy())
+
+			await expect(named.ready).resolves.toBe(named)
+			await expect(bare.ready).resolves.toBe(bare)
 		})
 	})
 

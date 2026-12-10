@@ -9,23 +9,6 @@ import type {
 import type { Worker as ThreadWorker } from 'node:worker_threads'
 
 /**
- * Represents a thread→main reply envelope — a success carrying an opaque `value`, or a failure with a
- * message — the reply half of the wire protocol `createNodeWorker` posts and `serveWorker`
- * answers.
- *
- * @remarks
- * A reply is a discriminated union on `ok`: a
- * `true` carries any opaque `value` (narrowed at the boundary by the `result` guard,
- * with no `as`); a `false` carries a string `error`. The worker-side `serve.ts` cannot import
- * this because it loads as raw source in a spawned thread, and posts the same
- * shape structurally. The `id` ties a reply to its job: id-less / foreign-id chatter is ignored,
- * while a matching-id malformed envelope taints the thread and causes dispatch to terminate it.
- */
-export type Reply =
-	| { readonly id: string; readonly ok: true; readonly value: unknown }
-	| { readonly id: string; readonly ok: false; readonly error: string }
-
-/**
  * Represents a live worker thread plus its latched liveness state — the pooled resource a
  * {@link createNodeWorker} leases per job.
  *
@@ -108,7 +91,7 @@ export interface ThreadOptions {
 }
 
 /**
- * Configures one {@link JobInterface} dispatched onto a leased {@link NodeThread}.
+ * Configures one `JobInterface` dispatched onto a leased {@link NodeThread}.
  *
  * @remarks
  * - `input` — the structured-cloneable payload posted to the thread.
@@ -142,35 +125,6 @@ export interface JobOptions<TResult> {
 	readonly context: QueueContext
 	readonly result: Guard<TResult>
 	readonly grace?: number
-}
-
-/**
- * Represents one dispatched worker-thread job whose `promise` settles with the narrowed reply.
- *
- * @remarks
- * The behavioral contract of `Job`: construction dispatches the job onto the leased
- * {@link NodeThread} at once, and `promise` settles exactly once with the narrowed reply or with
- * the failure, abort, thread death, or protocol-corruption cause.
- *
- * @typeParam TResult - The narrowed reply type resolved by `promise`
- *
- * @example
- * ```ts
- * import { createThread, Job } from '@orkestrel/worker/server'
- *
- * const thread = await createThread(new URL('./double.js', import.meta.url))
- * const job = new Job(thread, {
- * 	input: 21,
- * 	context: { id: 'job-1', signal: new AbortController().signal },
- * 	result: (value): value is number => typeof value === 'number',
- * })
- * console.log(await job.promise) // 42
- * await thread.worker.terminate()
- * ```
- */
-export interface JobInterface<TResult> {
-	/** Resolves with the narrowed reply or rejects with the failure or cancellation cause. */
-	readonly promise: Promise<TResult>
 }
 
 /**

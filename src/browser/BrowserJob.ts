@@ -1,6 +1,7 @@
 import type { Guard } from '@orkestrel/contract'
 import type { QueueContext } from '@orkestrel/queue'
-import type { BrowserJobInterface, BrowserJobOptions, WebThread } from './types.js'
+import type { JobInterface } from '@src/core'
+import type { BrowserJobOptions, WebThread } from './types.js'
 import {
 	arrayOf,
 	defaultOption,
@@ -13,9 +14,8 @@ import {
 	resolveOptionFields,
 } from '@orkestrel/contract'
 import { isQueueTimeout } from '@orkestrel/queue'
-import { isJobContext } from '@src/core'
+import { GRACE_LIMIT, isJobContext, isReply } from '@src/core'
 import { BrowserThread } from './BrowserThread.js'
-import { isWebReply } from './helpers.js'
 
 /**
  * Represents one dispatched Web Worker job whose `promise` settles with the guarded reply.
@@ -51,7 +51,7 @@ import { isWebReply } from './helpers.js'
  * thread.worker.terminate()
  * ```
  */
-export class BrowserJob<TResult> implements BrowserJobInterface<TResult> {
+export class BrowserJob<TResult> implements JobInterface<TResult> {
 	readonly #thread: WebThread
 	readonly #worker: Worker
 	readonly #input: unknown
@@ -93,7 +93,7 @@ export class BrowserJob<TResult> implements BrowserJobInterface<TResult> {
 					(value): value is readonly Transferable[] => arrayOf(isObject)(value),
 					[],
 				),
-				grace: defaultOption(isQueueTimeout, 0, { limit: 'a safe integer in 0..2147483647' }),
+				grace: defaultOption(isQueueTimeout, 0, { limit: GRACE_LIMIT }),
 			},
 			{ door: 'BrowserJob' },
 		)
@@ -116,7 +116,7 @@ export class BrowserJob<TResult> implements BrowserJobInterface<TResult> {
 		this.#start()
 	}
 
-	/** Resolves with the narrowed reply or rejects with the failure or cancellation cause. */
+	/** Resolves with the narrowed reply or rejects with the failure or abort. */
 	get promise(): Promise<TResult> {
 		return this.#promise
 	}
@@ -155,7 +155,7 @@ export class BrowserJob<TResult> implements BrowserJobInterface<TResult> {
 		const value: unknown = event.data
 		if (!isRecord(value)) return
 		if (value.id !== this.#id) return
-		if (!isWebReply(value, this.#id)) {
+		if (!isReply(value)) {
 			this.#evict()
 			this.#fail(this.#cause(new Error('malformed reply envelope from web worker')))
 			return

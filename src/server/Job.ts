@@ -1,6 +1,7 @@
 import type { QueueContext } from '@orkestrel/queue'
 import type { Guard } from '@orkestrel/contract'
-import type { JobInterface, JobOptions, NodeThread } from './types.js'
+import type { JobInterface } from '@src/core'
+import type { JobOptions, NodeThread } from './types.js'
 import type { Worker as ThreadWorker } from 'node:worker_threads'
 import {
 	attempt,
@@ -13,8 +14,7 @@ import {
 	resolveOptionFields,
 } from '@orkestrel/contract'
 import { isQueueTimeout } from '@orkestrel/queue'
-import { isJobContext } from '@src/core'
-import { isReply } from './helpers.js'
+import { GRACE_LIMIT, isJobContext, isReply } from '@src/core'
 import { Thread } from './Thread.js'
 
 /**
@@ -112,7 +112,7 @@ export class Job<TResult> implements JobInterface<TResult> {
 				// A runtime check cannot recover the generic guard type; the predicate carries the type
 				// `JobOptions` declares.
 				result: requiredOption((value): value is Guard<TResult> => isFunction(value)),
-				grace: defaultOption(isQueueTimeout, 0, { limit: 'a safe integer in 0..2147483647' }),
+				grace: defaultOption(isQueueTimeout, 0, { limit: GRACE_LIMIT }),
 			},
 			{ door: 'Job' },
 		)
@@ -170,7 +170,7 @@ export class Job<TResult> implements JobInterface<TResult> {
 		if (!isRecord(value)) return
 		const id = attempt(() => value.id)
 		if (!id.success || id.value !== this.#id) return
-		if (!isReply(value, this.#id)) {
+		if (!isReply(value)) {
 			this.#terminate(this.#cause(new Error('worker reply was malformed')))
 			return
 		}

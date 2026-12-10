@@ -8,24 +8,6 @@ import type {
 } from '@orkestrel/queue'
 
 /**
- * Represents a worker-to-main reply envelope in the browser Web Worker wire protocol.
- *
- * @remarks
- * Discriminated on `ok`: `true` carries the opaque `value` narrowed at the boundary by the
- * `result` guard with no assertion; `false` carries a failure `error` description.
- *
- * @example
- * ```ts
- * import type { WebReply } from '@orkestrel/worker/browser'
- *
- * const reply: WebReply = { id: 'job-1', ok: true, value: 42 }
- * ```
- */
-export type WebReply =
-	| { readonly id: string; readonly ok: true; readonly value: unknown }
-	| { readonly id: string; readonly ok: false; readonly error: string }
-
-/**
  * Represents a message port or dedicated worker global scope accepted by {@link serveWebWorker}.
  *
  * @remarks
@@ -138,7 +120,7 @@ export interface BrowserThreadOptions {
 }
 
 /**
- * Configures one {@link BrowserJobInterface} dispatched onto a leased {@link WebThread}.
+ * Configures one `JobInterface` dispatched onto a leased {@link WebThread}.
  *
  * @remarks
  * - `input` — the structured-cloneable payload posted to the worker.
@@ -174,35 +156,6 @@ export interface BrowserJobOptions<TResult> {
 	readonly result: Guard<TResult>
 	readonly transfer?: readonly Transferable[]
 	readonly grace?: number
-}
-
-/**
- * Represents one dispatched Web Worker job whose `promise` settles with the guarded reply.
- *
- * @remarks
- * The behavioral contract of `BrowserJob`: construction dispatches the job onto the leased
- * {@link WebThread} at once, and `promise` settles exactly once with the narrowed reply or with
- * the failure, abort, or protocol-corruption cause.
- *
- * @typeParam TResult - The guarded reply type resolved by `promise`
- *
- * @example
- * ```ts
- * import { BrowserJob, createBrowserThread } from '@orkestrel/worker/browser'
- *
- * const thread = await createBrowserThread(new URL('./double.js', import.meta.url))
- * const job = new BrowserJob(thread, {
- * 	input: 21,
- * 	context: { id: 'job-1', signal: new AbortController().signal },
- * 	result: (value): value is number => typeof value === 'number',
- * })
- * console.log(await job.promise) // 42
- * thread.worker.terminate()
- * ```
- */
-export interface BrowserJobInterface<TResult> {
-	/** Resolves with the narrowed reply or rejects with the failure or cancellation cause. */
-	readonly promise: Promise<TResult>
 }
 
 /**
@@ -336,8 +289,8 @@ export interface ServiceWorkerOptions {
  * Represents a registered Service Worker lifecycle handle returned by {@link registerServiceWorker}.
  *
  * @remarks
- * Exposes the underlying `ServiceWorkerRegistration` alongside bound `ready`, `update`, and
- * `unregister` lifecycle operations.
+ * Exposes the underlying `ServiceWorkerRegistration` alongside the `ready` promise and bound
+ * `update` and `unregister` lifecycle operations.
  *
  * @example
  * ```ts
@@ -349,8 +302,12 @@ export interface ServiceWorkerOptions {
  */
 export interface ServiceWorkerHandle {
 	readonly registration: ServiceWorkerRegistration
-	/** Resolves with the registration once a Service Worker is active. */
-	ready(): Promise<ServiceWorkerRegistration>
+	/**
+	 * Delegates to `navigator.serviceWorker.ready`: resolves with the active registration that
+	 * controls the current page, which need not be `registration`, and never settles while no
+	 * active registration covers the current page.
+	 */
+	readonly ready: Promise<ServiceWorkerRegistration>
 	/** Checks the script for a new version and resolves with the registration. */
 	update(): Promise<ServiceWorkerRegistration>
 	/** Unregisters the Service Worker and resolves with whether a registration was removed. */

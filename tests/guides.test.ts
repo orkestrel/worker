@@ -52,8 +52,8 @@ await new GuideCommand({
 		resolveLink,
 	} = await import('@orkestrel/guide')
 	const { requireValue, waitForCondition } = await import('@orkestrel/test')
-	const { createWorker, isJobContext } = await import('@src/core')
-	const { createJSONQueueStore, createNodeWorker, createThread, isReply, Job, NodeWorker } =
+	const { createWorker, GRACE_LIMIT, isJobContext, isReply } = await import('@src/core')
+	const { createJSONQueueStore, createNodeWorker, createThread, Job, NodeWorker } =
 		await import('@src/server')
 	const { buildFixtureURL, tempDatabasePath } = await import('./setupServer.js')
 	const { describe, expect, it } = await import('vitest')
@@ -234,9 +234,15 @@ await new GuideCommand({
 			const context = { id: 'job-1', signal: new AbortController().signal }
 			expect(isJobContext(context)).toBe(true)
 			expect(isJobContext({ id: 'job-1' })).toBe(false)
+			expect(isReply({ id: 'reply-1', ok: true, value: 42 })).toBe(true)
+			expect(isReply({ id: 'reply-1', ok: true })).toBe(false)
 		})
 
-		it('drives one thread by hand and filters its replies in the Threads fence', async () => {
+		it('names the grace range in the Constants fence', () => {
+			expect(GRACE_LIMIT).toBe('a safe integer in 0..2147483647')
+		})
+
+		it('drives one thread by hand and drives it through a Job in the Threads fence', async () => {
 			const thread = await createThread(buildFixtureURL('double.ts'), {
 				workerData: { scale: 2 },
 			})
@@ -245,8 +251,6 @@ await new GuideCommand({
 				const context = { id: 'job-1', signal: controller.signal }
 				const job = new Job(thread, { input: 21, context, result: isNumber, grace: 250 })
 				expect(await job.promise).toBe(42)
-				expect(isReply({ id: 'reply-1', ok: true, value: 42 }, 'reply-1')).toBe(true)
-				expect(isReply({ id: 'reply-1', ok: true, value: 42 }, 'other')).toBe(false)
 				thread.evict()
 				expect(thread.alive).toBe(false)
 			} finally {

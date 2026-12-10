@@ -2,6 +2,50 @@ import type { EmitterErrorHandler, EmitterHooks } from '@orkestrel/emitter'
 import type { PoolOptions } from '@orkestrel/pool'
 import type { QueueContext, QueueEventMap, QueueStoreInterface } from '@orkestrel/queue'
 
+/**
+ * Represents one dispatched worker job whose `promise` settles with the narrowed reply.
+ *
+ * @remarks
+ * The behavioral contract shared by `Job` (server) and `BrowserJob` (browser): construction
+ * dispatches the job onto a leased thread at once, and `promise` settles exactly once with the
+ * narrowed reply or with the failure, abort, thread death, or protocol-corruption cause.
+ *
+ * @typeParam TResult - The narrowed reply type resolved by `promise`
+ *
+ * @example
+ * ```ts
+ * import type { JobInterface } from '@orkestrel/worker'
+ *
+ * async function settle(job: JobInterface<number>): Promise<number> {
+ * 	return await job.promise
+ * }
+ * ```
+ */
+export interface JobInterface<TResult> {
+	/** Resolves with the narrowed reply or rejects with the failure or abort. */
+	readonly promise: Promise<TResult>
+}
+
+/**
+ * Represents a worker-to-main reply envelope in the worker wire protocol.
+ *
+ * @remarks
+ * A discriminated union on `ok`: `true` carries an opaque `value` narrowed at the boundary by
+ * the `result` guard with no assertion; `false` carries a string `error`. The `id` ties a reply
+ * to its job, so a foreign-id message is ignored. The same envelope serves Node worker threads
+ * and browser Web Workers.
+ *
+ * @example
+ * ```ts
+ * import type { Reply } from '@orkestrel/worker'
+ *
+ * const reply: Reply = { id: 'job-1', ok: true, value: 42 }
+ * ```
+ */
+export type Reply =
+	| { readonly id: string; readonly ok: true; readonly value: unknown }
+	| { readonly id: string; readonly ok: false; readonly error: string }
+
 /** Runs one worker job with a leased pool resource. */
 export type WorkerHandler<TInput, TResource, TResult> = (
 	input: TInput,
