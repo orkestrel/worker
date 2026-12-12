@@ -10,14 +10,26 @@ describe('isJobContext', () => {
 		expect(isJobContext({ id: 'job', signal: new AbortController().signal })).toBe(true)
 	})
 
-	it('refuses a missing id or signal', () => {
-		expect(isJobContext({ id: 'job' })).toBe(false)
+	it('admits a queue context that also carries an attempt', () => {
+		expect(isJobContext({ id: 'job', attempt: 2, signal: new AbortController().signal })).toBe(true)
+	})
+
+	it('refuses a record that lacks an id', () => {
 		expect(isJobContext({ signal: new AbortController().signal })).toBe(false)
 	})
 
-	it('refuses a wrongly typed id or signal', () => {
+	it('refuses a non-string id', () => {
 		expect(isJobContext({ id: 1, signal: new AbortController().signal })).toBe(false)
+	})
+
+	it('refuses a record that lacks a signal', () => {
+		expect(isJobContext({ id: 'job' })).toBe(false)
+		expect(isJobContext({ id: 'job', attempt: 1 })).toBe(false)
+	})
+
+	it('refuses a signal that is not an AbortSignal', () => {
 		expect(isJobContext({ id: 'job', signal: {} })).toBe(false)
+		expect(isJobContext({ id: 'job', signal: 'aborted' })).toBe(false)
 	})
 
 	it('refuses a non-record', () => {
@@ -35,6 +47,14 @@ describe('isJobContext', () => {
 			isJobContext({
 				get id(): string {
 					throw new Error('hostile id')
+				},
+			}),
+		).toBe(false)
+		expect(
+			isJobContext({
+				id: 'job',
+				get signal(): AbortSignal {
+					throw new Error('throwing signal')
 				},
 			}),
 		).toBe(false)

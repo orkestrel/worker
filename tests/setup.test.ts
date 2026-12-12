@@ -181,7 +181,7 @@ describe('option fixture builders', () => {
 		const options = buildWorkerOptions()
 		expect(options.pool.create()).toBe(0)
 		expect(
-			options.handler(undefined, 0, { id: 'j', signal: new AbortController().signal }),
+			options.handler(undefined, 0, { id: 'j', attempt: 1, signal: new AbortController().signal }),
 		).toBeUndefined()
 
 		const reads = createRecorder<[]>()

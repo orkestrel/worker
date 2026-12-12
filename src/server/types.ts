@@ -1,11 +1,7 @@
 import type { EmitterErrorHandler, EmitterHooks } from '@orkestrel/emitter'
 import type { Guard } from '@orkestrel/contract'
-import type {
-	QueueContext,
-	QueueEventMap,
-	QueueInterface,
-	QueueStoreInterface,
-} from '@orkestrel/queue'
+import type { QueueEventMap, QueueInterface, QueueStoreInterface } from '@orkestrel/queue'
+import type { JobContext } from '@src/core'
 import type { Worker as ThreadWorker } from 'node:worker_threads'
 
 /**
@@ -95,7 +91,7 @@ export interface ThreadOptions {
  *
  * @remarks
  * - `input` — the structured-cloneable payload posted to the thread.
- * - `context` — the queue execution context: `context.id` is the stable queue job id posted as
+ * - `context` — the {@link JobContext}: `context.id` is the stable queue job id posted as
  *   `job`, and `context.signal` is the per-attempt abort signal.
  * - `result` — narrows the thread's reply value; a reply that fails the guard rejects the job.
  * - `grace` — the milliseconds an aborted job waits for the thread's cooperative reply before
@@ -122,7 +118,7 @@ export interface ThreadOptions {
  */
 export interface JobOptions<TResult> {
 	readonly input: unknown
-	readonly context: QueueContext
+	readonly context: JobContext
 	readonly result: Guard<TResult>
 	readonly grace?: number
 }
@@ -224,7 +220,7 @@ export interface NodeWorkerInterface<TInput, TResult> {
  * - `input` — narrows each inbound payload inside the thread; an invalid payload replies
  *   with an error envelope rather than running the handler. Supplies the `TInput`
  *   inference for the handler.
- * - `handler` — runs one job; receives the narrowed input and the Queue's context.
+ * - `handler` — runs one job; receives the narrowed input and its {@link JobContext}.
  *   `context.id` is the stable Queue idempotency key across retries and crash restore;
  *   it identifies work, not a caller, and is not authentication or authorization evidence.
  *   `context.signal` is per attempt and fires when the main side aborts that attempt
@@ -236,5 +232,5 @@ export interface NodeWorkerInterface<TInput, TResult> {
  */
 export interface ServeWorkerOptions<TInput, TResult> {
 	readonly input: Guard<TInput>
-	readonly handler: (input: TInput, context: QueueContext) => Promise<TResult> | TResult
+	readonly handler: (input: TInput, context: JobContext) => Promise<TResult> | TResult
 }

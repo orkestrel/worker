@@ -1,16 +1,16 @@
-import type { QueueContext } from '@orkestrel/queue'
-import type { Reply } from './types.js'
+import type { JobContext, Reply } from './types.js'
 import { holds, isRecord, isString } from '@orkestrel/contract'
 import { isQueueSignal } from '@orkestrel/queue'
 
 /**
- * Narrows a value to a {@link QueueContext}: a record with a string `id` and an `AbortSignal`.
+ * Narrows a value to a {@link JobContext}: a record with a string `id` and an `AbortSignal`.
  *
  * @remarks
- * A total predicate: a throwing accessor or a revoked proxy returns `false`. `Job` and
- * `BrowserJob` resolve their `context` option through this guard.
+ * A total predicate: a throwing accessor or a revoked proxy returns `false`. Extra members, such
+ * as a `QueueContext` `attempt`, are accepted. `Job` and `BrowserJob` resolve their `context`
+ * option through this guard.
  *
- * @param value - The candidate queue context
+ * @param value - The candidate job context
  * @returns True if the value carries a string `id` and an `AbortSignal` `signal`; false otherwise
  *
  * @example
@@ -21,7 +21,7 @@ import { isQueueSignal } from '@orkestrel/queue'
  * isJobContext({ id: 'job-1' }) // false
  * ```
  */
-export function isJobContext(value: unknown): value is QueueContext {
+export function isJobContext(value: unknown): value is JobContext {
 	return holds(() => isRecord(value) && isString(value.id) && isQueueSignal(value.signal))
 }
 

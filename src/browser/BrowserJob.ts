@@ -1,6 +1,5 @@
 import type { Guard } from '@orkestrel/contract'
-import type { QueueContext } from '@orkestrel/queue'
-import type { JobInterface } from '@src/core'
+import type { JobContext, JobInterface } from '@src/core'
 import type { BrowserJobOptions, WebThread } from './types.js'
 import {
 	arrayOf,
@@ -55,7 +54,7 @@ export class BrowserJob<TResult> implements JobInterface<TResult> {
 	readonly #thread: WebThread
 	readonly #worker: Worker
 	readonly #input: unknown
-	readonly #context: QueueContext
+	readonly #context: JobContext
 	readonly #result: Guard<TResult>
 	readonly #transfer: readonly Transferable[]
 	readonly #grace: number

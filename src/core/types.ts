@@ -27,6 +27,30 @@ export interface JobInterface<TResult> {
 }
 
 /**
+ * Represents the context one worker job carries onto a thread: the stable queue job id and the
+ * running attempt's abort signal.
+ *
+ * @remarks
+ * `Job` and `BrowserJob` take it as their `context` option, and the `serveWorker` and
+ * `serveWebWorker` handlers receive it. A queue's `QueueContext` is assignable to it, so a queue
+ * handler passes its own context through. The wire carries no attempt number, so neither does
+ * this context.
+ *
+ * @example
+ * ```ts
+ * import type { JobContext } from '@orkestrel/worker'
+ *
+ * const context: JobContext = { id: 'job-1', signal: new AbortController().signal }
+ * ```
+ */
+export interface JobContext {
+	/** Holds the stable queue job id, equal across retries and restore; it identifies work, not a caller. */
+	readonly id: string
+	/** Fires when the running attempt is aborted, its timeout included. */
+	readonly signal: AbortSignal
+}
+
+/**
  * Represents a worker-to-main reply envelope in the worker wire protocol.
  *
  * @remarks

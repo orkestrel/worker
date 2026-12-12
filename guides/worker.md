@@ -76,10 +76,10 @@ console.log(isReply({ id: 'reply-1', ok: true, value: 42 })) // true
 console.log(isReply({ id: 'reply-1', ok: true })) // false
 ```
 
-| Name           | Kind     | Signature                                   | Summary                                                                                |
-| -------------- | -------- | ------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `isJobContext` | function | `(value: unknown) => value is QueueContext` | Narrows a value to a `QueueContext`: a record with a string `id` and an `AbortSignal`. |
-| `isReply`      | function | `(value: unknown) => value is Reply`        | Narrows an inbound `message` to a `Reply` — no assertion.                              |
+| Name           | Kind     | Signature                                 | Summary                                                                              |
+| -------------- | -------- | ----------------------------------------- | ------------------------------------------------------------------------------------ |
+| `isJobContext` | function | `(value: unknown) => value is JobContext` | Narrows a value to a `JobContext`: a record with a string `id` and an `AbortSignal`. |
+| `isReply`      | function | `(value: unknown) => value is Reply`      | Narrows an inbound `message` to a `Reply` — no assertion.                            |
 
 ### Constants
 
@@ -290,6 +290,7 @@ Each type and interface the core, browser, and server faces publish:
 | ----------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `WorkerHandler`               | type      | `(input: TInput, resource: TResource, context: QueueContext) => Promise<TResult> \| TResult`                                                   | Runs one worker job with a leased pool resource.                                                                                                      |
 | `JobInterface`                | interface | `{ promise }`                                                                                                                                  | Represents one dispatched worker job whose `promise` settles with the narrowed reply.                                                                 |
+| `JobContext`                  | interface | `{ id, signal }`                                                                                                                               | Represents the context one worker job carries onto a thread: the stable queue job id and the running attempt's abort signal.                          |
 | `Reply`                       | type      | `{ readonly id: string; readonly ok: true; readonly value: unknown; } \| { readonly id: string; readonly ok: false; readonly error: string; }` | Represents a worker-to-main reply envelope in the worker wire protocol.                                                                               |
 | `WorkerOptions`               | interface | `{ on?, error?, handler, pool, concurrency?, retries?, timeout?, store? }`                                                                     | Configures `createWorker`.                                                                                                                            |
 | `NodeWorkerOptions`           | interface | `{ on?, error?, script, input, result, workerData?, concurrency?, retries?, timeout?, grace?, store? }`                                        | Configures `createNodeWorker` — a CPU-parallel worker over `node:worker_threads`.                                                                     |
@@ -586,7 +587,7 @@ await queue.destroy()
 The worker script registers its handler with `serveWorker`, which must be the thread
 module's entry. On a worker thread, registration captures `input` then `handler` exactly
 once and retains those identities for every job; on the main thread it reads neither.
-It receives the narrowed input and the Queue's `{ id, signal }` context. `id` is the stable
+It receives the narrowed input and a `JobContext` value, `{ id, signal }`. `id` is the stable
 Queue idempotency key across retries and crash restore; it identifies the work, not its caller,
 and is not authentication or authorization evidence. `signal` is per attempt and fires on
 a cooperative abort. The handler's resolved value is the reply:

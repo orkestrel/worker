@@ -1,11 +1,7 @@
 import type { Guard } from '@orkestrel/contract'
 import type { EmitterErrorHandler, EmitterHooks } from '@orkestrel/emitter'
-import type {
-	QueueContext,
-	QueueEventMap,
-	QueueInterface,
-	QueueStoreInterface,
-} from '@orkestrel/queue'
+import type { QueueEventMap, QueueInterface, QueueStoreInterface } from '@orkestrel/queue'
+import type { JobContext } from '@src/core'
 
 /**
  * Represents a message port or dedicated worker global scope accepted by {@link serveWebWorker}.
@@ -124,7 +120,7 @@ export interface BrowserThreadOptions {
  *
  * @remarks
  * - `input` — the structured-cloneable payload posted to the worker.
- * - `context` — the queue execution context: `context.id` is the stable queue job id posted as
+ * - `context` — the {@link JobContext}: `context.id` is the stable queue job id posted as
  *   `job`, and `context.signal` is the per-attempt abort signal.
  * - `result` — narrows the worker's reply value; a reply that fails the guard rejects the job.
  * - `transfer` — the `Transferable` handles moved zero-copy with the `run` message. Default: none.
@@ -152,7 +148,7 @@ export interface BrowserThreadOptions {
  */
 export interface BrowserJobOptions<TResult> {
 	readonly input: unknown
-	readonly context: QueueContext
+	readonly context: JobContext
 	readonly result: Guard<TResult>
 	readonly transfer?: readonly Transferable[]
 	readonly grace?: number
@@ -259,7 +255,7 @@ export interface WebWorkerInterface<TInput, TResult> {
  */
 export interface ServeWebWorkerOptions<TInput, TResult> {
 	readonly input: Guard<TInput>
-	readonly handler: (input: TInput, context: QueueContext) => Promise<TResult> | TResult
+	readonly handler: (input: TInput, context: JobContext) => Promise<TResult> | TResult
 	readonly transfer?: (result: TResult) => readonly Transferable[]
 	readonly port?: WebWorkerPort
 }

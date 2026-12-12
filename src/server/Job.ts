@@ -1,6 +1,5 @@
-import type { QueueContext } from '@orkestrel/queue'
 import type { Guard } from '@orkestrel/contract'
-import type { JobInterface } from '@src/core'
+import type { JobContext, JobInterface } from '@src/core'
 import type { JobOptions, NodeThread } from './types.js'
 import type { Worker as ThreadWorker } from 'node:worker_threads'
 import {
@@ -79,7 +78,7 @@ export class Job<TResult> implements JobInterface<TResult> {
 	readonly #thread: NodeThread
 	readonly #worker: ThreadWorker
 	readonly #input: unknown
-	readonly #context: QueueContext
+	readonly #context: JobContext
 	readonly #result: Guard<TResult>
 	readonly #grace: number
 	readonly #id = crypto.randomUUID()
