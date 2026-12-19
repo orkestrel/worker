@@ -168,6 +168,7 @@ export class BrowserJob<TResult> implements JobInterface<TResult> {
 			return
 		}
 		const reply: unknown = value.value
+		this.#cleanup()
 		try {
 			if (this.#result(reply)) this.#succeed(reply)
 			else this.#fail(new Error('reply did not satisfy result guard'))

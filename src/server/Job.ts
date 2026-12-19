@@ -179,6 +179,7 @@ export class Job<TResult> implements JobInterface<TResult> {
 		}
 		if (value.ok) {
 			const reply = value.value
+			this.#detach()
 			try {
 				if (this.#result(reply)) this.#succeed(reply)
 				else this.#fail(new Error('reply did not satisfy result guard'))

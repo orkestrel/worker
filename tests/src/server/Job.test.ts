@@ -177,6 +177,28 @@ describe('Job', () => {
 				await thread.worker.terminate()
 			}
 		})
+
+		it('fulfills and keeps the thread alive when the result guard aborts the signal during a grace window', async () => {
+			const thread = await createThread(buildFixtureURL('double.ts'))
+			try {
+				const controller = new AbortController()
+				const started = performance.now()
+				const pending = new Job(thread, {
+					input: 21,
+					context: { id: 'grace-result-abort', signal: controller.signal },
+					result: (value): value is number => {
+						controller.abort('late-abort')
+						return isNumber(value)
+					},
+					grace: 500,
+				}).promise
+				await expect(pending).resolves.toBe(42)
+				expect(performance.now() - started).toBeLessThan(400)
+				expect(thread.alive).toBe(true)
+			} finally {
+				await thread.worker.terminate()
+			}
+		})
 	})
 
 	describe('consumer-supplied NodeThread liveness', () => {

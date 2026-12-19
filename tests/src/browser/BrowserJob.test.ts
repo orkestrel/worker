@@ -26,4 +26,23 @@ describe('BrowserJob', () => {
 		await expect(pending).rejects.toThrow('malformed reply envelope from web worker')
 		expect(thread.alive).toBe(false)
 	})
+
+	it('fulfills and keeps the thread alive when the result guard aborts the signal during a grace window', async () => {
+		const thread = await createBrowserThread(buildBrowserFixtureURL('double.ts'))
+		teardown.add(() => thread.worker.terminate())
+		const controller = new AbortController()
+		const started = performance.now()
+		const pending = new BrowserJob(thread, {
+			input: 21,
+			context: { id: 'browser-grace-result-abort', signal: controller.signal },
+			result: (value): value is number => {
+				controller.abort('late-abort')
+				return isNumber(value)
+			},
+			grace: 500,
+		}).promise
+		await expect(pending).resolves.toBe(42)
+		expect(performance.now() - started).toBeLessThan(400)
+		expect(thread.alive).toBe(true)
+	})
 })
