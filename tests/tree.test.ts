@@ -1,3 +1,4 @@
+import type { TLACase } from '@orkestrel/test'
 import { describe, expect, it } from 'vitest'
 import {
 	appendMatrixConflict,
@@ -7,6 +8,7 @@ import {
 	filterMatrixDistinct,
 	filterMatrixRows,
 	renderMatrixFindings,
+	renderTLAFindings,
 	replaceMatrixOutcome,
 	replaceMatrixRow,
 	replaceMatrixWhy,
@@ -19,7 +21,15 @@ import {
 	scanMatrixTransitions,
 	scanMatrixUnlisted,
 } from '@orkestrel/test'
-import { readMatrices, readMatrix } from '@orkestrel/test/server'
+import {
+	listTLASpecs,
+	readMatrices,
+	readMatrix,
+	readTLASpec,
+	scanTLA,
+	scanTLACitations,
+} from '@orkestrel/test/server'
+import * as tla from 'tla'
 import {
 	buildJobMatrixCases,
 	createThreadScenarioContext,
@@ -32,10 +42,13 @@ import {
 	THREAD_LIFECYCLE_STATES,
 	THREAD_SCENARIOS,
 	THREAD_SPOKEN_PATTERNS,
+	TLA_CASES,
+	TLA_FIXTURES_DIRECTORY,
 	WORKER_LIFECYCLE_EVENTS,
 	WORKER_LIFECYCLE_STATES,
 	WORKER_SCENARIOS,
 	WORKER_SPOKEN_PATTERNS,
+	WORKSPACE_ROOT,
 } from './setupServer.js'
 
 const MATRIX_DIRECTORY = new URL('tests/fixtures/matrices/', resolveRoot(import.meta))
@@ -184,4 +197,25 @@ describe('decision and transition matrices', () => {
 		}))
 		expect(scanMatrixIdle(replacedRow, subjects, 'today')).not.toEqual([])
 	})
+})
+
+describe('TLA-ts concurrency models', () => {
+	it('lists every tracked TLA-ts specification 1:1 with TLA_CASES', () => {
+		const names = TLA_CASES.map((entry: TLACase) => entry.name)
+		expect(listTLASpecs(TLA_FIXTURES_DIRECTORY)).toStrictEqual(
+			names.toSorted((left, right) => left.localeCompare(right, 'en')),
+		)
+	})
+
+	it.for(TLA_CASES)(
+		'verifies $name TLA-ts model and negative controls',
+		{ timeout: 60_000 },
+		async (entry) => {
+			const source = readTLASpec(TLA_FIXTURES_DIRECTORY, entry.name)
+			expect(renderTLAFindings(scanTLACitations(WORKSPACE_ROOT, entry, source))).toBe('')
+			const result = await scanTLA(tla, entry, source)
+			expect(renderTLAFindings(result.findings)).toBe('')
+			expect(result.distinct).toBeGreaterThan(0)
+		},
+	)
 })

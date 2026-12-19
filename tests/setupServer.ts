@@ -3,13 +3,14 @@
 // never in `setup.ts`.
 
 import type { QueueInterface } from '@orkestrel/queue'
-import type { MatrixCase, StateScenario } from '@orkestrel/test'
+import type { MatrixCase, StateScenario, TLACase } from '@orkestrel/test'
 import type { NodeThread, NodeWorkerOptions } from '@src/server'
 import type { RecorderInterface, TeardownInterface } from '@orkestrel/test'
 import type { ScratchInterface } from '@orkestrel/test/server'
 import assert from 'node:assert/strict'
 import { Worker as ThreadWorker } from 'node:worker_threads'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { arrayOf, isNumber, isRecord, isString } from '@orkestrel/contract'
 import { resolveRoot, waitForCondition } from '@orkestrel/test'
 import { createScratch } from '@orkestrel/test/server'
@@ -954,3 +955,75 @@ export async function buildJobMatrixCases(): Promise<readonly MatrixCase[]> {
 		),
 	]
 }
+
+/** Resolves the repository root from this setup module. */
+export const WORKSPACE_ROOT = fileURLToPath(resolveRoot(import.meta))
+
+/** Locates the directory holding tracked TLA-ts concurrency specifications. */
+export const TLA_FIXTURES_DIRECTORY = join(WORKSPACE_ROOT, 'tests', 'fixtures', 'tla')
+
+/** Lists the bounded TLA-ts specifications and planted negative controls for `worker`. */
+export const TLA_CASES: readonly TLACase[] = Object.freeze([
+	Object.freeze({
+		name: 'jobGraceDrain',
+		subjects: Object.freeze(['src/server/Job.ts', 'src/browser/BrowserJob.ts']),
+		deadlock: false,
+		invariants: Object.freeze([
+			'noDrainAfterValidReply',
+			'noTimerArmedWhenSettled',
+			'noListenersWhenSettled',
+			'noEvictAfterFulfilled',
+		]),
+		states: 512,
+		controls: Object.freeze([
+			Object.freeze({
+				target: 'noDrainAfterValidReply',
+				from: "export function receiveValidReply(): void {\n\tif (state.phase !== 'running') return\n\tstate.phase = 'guarding'\n\tstate.listenersAttached = false\n}",
+				to: "export function receiveValidReply(): void {\n\tif (state.phase !== 'running') return\n\tstate.phase = 'guarding'\n}",
+			}),
+			Object.freeze({
+				target: 'noTimerArmedWhenSettled',
+				from: "export function graceExpire(): void {\n\tif (state.phase !== 'draining') return\n\tstate.phase = 'settled'\n\tstate.outcome = 'rejected'\n\tstate.listenersAttached = false\n\tstate.timerArmed = false",
+				to: "export function graceExpire(): void {\n\tif (state.phase !== 'draining') return\n\tstate.phase = 'settled'\n\tstate.outcome = 'rejected'\n\tstate.listenersAttached = false",
+			}),
+			Object.freeze({
+				target: 'noListenersWhenSettled',
+				from: "export function drainReply(): void {\n\tif (state.phase !== 'draining') return\n\tstate.phase = 'settled'\n\tstate.outcome = 'rejected'\n\tstate.listenersAttached = false",
+				to: "export function drainReply(): void {\n\tif (state.phase !== 'draining') return\n\tstate.phase = 'settled'\n\tstate.outcome = 'rejected'",
+			}),
+			Object.freeze({
+				target: 'noEvictAfterFulfilled',
+				from: "\tstate.outcome = ok === 'pass' ? 'fulfilled' : 'rejected'\n}",
+				to: "\tstate.outcome = ok === 'pass' ? 'fulfilled' : 'rejected'\n\tif (ok === 'pass') {\n\t\tstate.threadEvicted = true\n\t}\n}",
+			}),
+		]),
+	}),
+	Object.freeze({
+		name: 'workerTeardownBarrier',
+		subjects: Object.freeze(['src/core/Worker.ts', 'src/server/Thread.ts']),
+		deadlock: false,
+		invariants: Object.freeze([
+			'poolDestroysAfterQueue',
+			'emitterDestroysLast',
+			'threadDeathIsTerminal',
+		]),
+		states: 512,
+		controls: Object.freeze([
+			Object.freeze({
+				target: 'poolDestroysAfterQueue',
+				from: "export function startDestroy(): void {\n\tif (state.workerPhase !== 'live') return\n\tstate.workerPhase = 'queueDestroying'\n}",
+				to: "export function startDestroy(): void {\n\tif (state.workerPhase !== 'live') return\n\tstate.workerPhase = 'poolDestroying'\n}",
+			}),
+			Object.freeze({
+				target: 'emitterDestroysLast',
+				from: "export function finishQueueDestroy(): void {\n\tif (state.workerPhase !== 'queueDestroying') return\n\tstate.queueDone = true\n\tstate.workerPhase = 'poolDestroying'\n}",
+				to: "export function finishQueueDestroy(): void {\n\tif (state.workerPhase !== 'queueDestroying') return\n\tstate.queueDone = true\n\tstate.emitterDestroyed = true\n\tstate.workerPhase = 'poolDestroying'\n}",
+			}),
+			Object.freeze({
+				target: 'threadDeathIsTerminal',
+				from: 'export function threadOnline(): void {\n\tif (!state.threadAlive) return\n}',
+				to: 'export function threadOnline(): void {\n\tstate.threadAlive = true\n}',
+			}),
+		]),
+	}),
+])

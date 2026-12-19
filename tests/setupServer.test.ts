@@ -30,6 +30,8 @@ import {
 	THREAD_LIFECYCLE_STATES,
 	THREAD_SCENARIOS,
 	THREAD_SPOKEN_PATTERNS,
+	TLA_CASES,
+	TLA_FIXTURES_DIRECTORY,
 	ThreadReply,
 	trackFixtureThread,
 	trackNodeWorker,
@@ -291,5 +293,8 @@ describe('matrix scenario and case helpers', () => {
 		expect(Object.isFrozen(THREAD_SCENARIOS)).toBe(true)
 		expect(WORKER_SCENARIOS.length).toBeGreaterThan(0)
 		expect(THREAD_SCENARIOS.length).toBeGreaterThan(0)
+		expect(existsSync(TLA_FIXTURES_DIRECTORY)).toBe(true)
+		expect(TLA_CASES).toHaveLength(2)
+		expect(TLA_CASES.every((entry) => entry.controls.length > 0)).toBe(true)
 	})
 })
