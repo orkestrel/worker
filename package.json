@@ -94,27 +94,27 @@
 		"test:setup:browser": "vitest run --config vite.config.ts --no-cache --project setup:browser"
 	},
 	"dependencies": {
-		"@orkestrel/contract": "^0.0.31",
-		"@orkestrel/database": "^0.0.37",
-		"@orkestrel/emitter": "^0.0.23",
-		"@orkestrel/pool": "^0.0.28",
-		"@orkestrel/queue": "^0.0.33"
+		"@orkestrel/contract": "^0.0.32",
+		"@orkestrel/database": "^0.0.38",
+		"@orkestrel/emitter": "^0.0.24",
+		"@orkestrel/pool": "^0.0.29",
+		"@orkestrel/queue": "^0.0.34"
 	},
 	"devDependencies": {
-		"@microsoft/api-extractor": "^7.61.1",
-		"@orkestrel/browser": "^0.0.46",
-		"@orkestrel/guide": "^0.0.41",
-		"@orkestrel/probe": "^0.0.39",
+		"@microsoft/api-extractor": "^7.61.2",
+		"@orkestrel/browser": "^0.0.47",
+		"@orkestrel/guide": "^0.0.42",
+		"@orkestrel/probe": "^0.0.40",
 		"@orkestrel/scaffold": "^0.0.174",
-		"@orkestrel/test": "^0.0.65",
+		"@orkestrel/test": "^0.0.66",
 		"@types/node": "^26.6.12",
 		"@vitest/browser-playwright": "^5.1.2",
-		"oxfmt": "^0.83.0",
+		"oxfmt": "^0.84.0",
 		"oxlint": "1.96.0",
 		"playwright": "^1.66.1",
 		"tla": "0.0.22",
 		"typescript": "^7.1.2",
-		"vite": "^8.4.4",
+		"vite": "^8.4.5",
 		"vitest": "^5.1.2"
 	},
 	"engines": {
