@@ -1,5 +1,5 @@
-// Traces: src/core/Worker.ts:197-230
-// Traces: src/server/Thread.ts:63-119
+// Traces: src/core/Worker.ts:197-237
+// Traces: src/server/Thread.ts:87-119
 
 interface WorkerTeardownBarrierState {
 	workerPhase: 'live' | 'queueDestroying' | 'poolDestroying' | 'done'

@@ -974,7 +974,7 @@ export const TLA_CASES: readonly TLACase[] = Object.freeze([
 			'noListenersWhenSettled',
 			'noEvictAfterFulfilled',
 		]),
-		states: 512,
+		states: 9,
 		controls: Object.freeze([
 			Object.freeze({
 				target: 'noDrainAfterValidReply',
@@ -993,8 +993,8 @@ export const TLA_CASES: readonly TLACase[] = Object.freeze([
 			}),
 			Object.freeze({
 				target: 'noEvictAfterFulfilled',
-				from: "\tstate.outcome = ok === 'pass' ? 'fulfilled' : 'rejected'\n}",
-				to: "\tstate.outcome = ok === 'pass' ? 'fulfilled' : 'rejected'\n\tif (ok === 'pass') {\n\t\tstate.threadEvicted = true\n\t}\n}",
+				from: "\tif (state.phase !== 'running' && state.phase !== 'draining') return\n",
+				to: '',
 			}),
 		]),
 	}),
@@ -1007,22 +1007,22 @@ export const TLA_CASES: readonly TLACase[] = Object.freeze([
 			'emitterDestroysLast',
 			'threadDeathIsTerminal',
 		]),
-		states: 512,
+		states: 12,
 		controls: Object.freeze([
 			Object.freeze({
 				target: 'poolDestroysAfterQueue',
-				from: "export function startDestroy(): void {\n\tif (state.workerPhase !== 'live') return\n\tstate.workerPhase = 'queueDestroying'\n}",
-				to: "export function startDestroy(): void {\n\tif (state.workerPhase !== 'live') return\n\tstate.workerPhase = 'poolDestroying'\n}",
+				from: '\tstate.queueDone = true\n',
+				to: '',
 			}),
 			Object.freeze({
 				target: 'emitterDestroysLast',
-				from: "export function finishQueueDestroy(): void {\n\tif (state.workerPhase !== 'queueDestroying') return\n\tstate.queueDone = true\n\tstate.workerPhase = 'poolDestroying'\n}",
-				to: "export function finishQueueDestroy(): void {\n\tif (state.workerPhase !== 'queueDestroying') return\n\tstate.queueDone = true\n\tstate.emitterDestroyed = true\n\tstate.workerPhase = 'poolDestroying'\n}",
+				from: '\tstate.poolDone = true\n',
+				to: '',
 			}),
 			Object.freeze({
 				target: 'threadDeathIsTerminal',
-				from: 'export function threadOnline(): void {\n\tif (!state.threadAlive) return\n}',
-				to: 'export function threadOnline(): void {\n\tstate.threadAlive = true\n}',
+				from: '\tstate.threadAlive = false\n',
+				to: '',
 			}),
 		]),
 	}),

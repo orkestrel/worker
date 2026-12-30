@@ -1,9 +1,12 @@
-// Traces: src/server/Job.ts:141-296
-// Traces: src/browser/BrowserJob.ts:123-261
+// Traces: src/server/Job.ts:141-239
+// Traces: src/server/Job.ts:245-296
+// Traces: src/browser/BrowserJob.ts:123-227
+// Traces: src/browser/BrowserJob.ts:233-261
 
 interface JobGraceDrainState {
 	phase: 'running' | 'guarding' | 'draining' | 'settled'
 	outcome: 'none' | 'fulfilled' | 'rejected'
+	outcomeAtEvict: 'none' | 'fulfilled' | 'rejected'
 	listenersAttached: boolean
 	timerArmed: boolean
 	threadEvicted: boolean
@@ -13,6 +16,7 @@ interface JobGraceDrainState {
 const state: JobGraceDrainState = {
 	phase: 'running',
 	outcome: 'none',
+	outcomeAtEvict: 'none',
 	listenersAttached: true,
 	timerArmed: false,
 	threadEvicted: false,
@@ -70,6 +74,7 @@ export function graceExpire(): void {
 
 export function malformedOrMessageError(): void {
 	if (state.phase !== 'running' && state.phase !== 'draining') return
+	state.outcomeAtEvict = state.outcome
 	state.phase = 'settled'
 	state.outcome = 'rejected'
 	state.listenersAttached = false
@@ -90,5 +95,7 @@ export function noListenersWhenSettled(): boolean {
 }
 
 export function noEvictAfterFulfilled(): boolean {
-	return state.outcome !== 'fulfilled' || !state.threadEvicted
+	return (
+		(state.outcome !== 'fulfilled' && state.outcomeAtEvict !== 'fulfilled') || !state.threadEvicted
+	)
 }
