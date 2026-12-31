@@ -95,18 +95,18 @@
 	},
 	"dependencies": {
 		"@orkestrel/contract": "^0.0.34",
-		"@orkestrel/database": "^0.0.41",
+		"@orkestrel/database": "^0.0.43",
 		"@orkestrel/emitter": "^0.0.26",
 		"@orkestrel/pool": "^0.0.31",
-		"@orkestrel/queue": "^0.0.37"
+		"@orkestrel/queue": "^0.0.38"
 	},
 	"devDependencies": {
-		"@microsoft/api-extractor": "^7.61.2",
-		"@orkestrel/browser": "^0.0.51",
-		"@orkestrel/guide": "^0.0.46",
-		"@orkestrel/probe": "^0.0.42",
-		"@orkestrel/scaffold": "^0.0.180",
-		"@orkestrel/test": "^0.0.71",
+		"@microsoft/api-extractor": "^7.61.3",
+		"@orkestrel/browser": "^0.0.52",
+		"@orkestrel/guide": "^0.0.47",
+		"@orkestrel/probe": "^0.0.43",
+		"@orkestrel/scaffold": "^0.0.184",
+		"@orkestrel/test": "^0.0.72",
 		"@types/node": "^26.6.12",
 		"@vitest/browser-playwright": "^5.1.2",
 		"oxfmt": "^0.85.0",
